@@ -67,6 +67,10 @@ Open **http://localhost:8787**. One container serves the API, live sync and the 
 
 CLIs on your host are not visible inside the container, so with Docker add API keys to `.env` (see [Configuration](#configuration)).
 
+### Install it as an app
+
+Strata is a progressive web app. In Chrome or Edge, click the install icon in the address bar; on iPhone or iPad, use Share, Add to Home Screen. It then opens in its own window. Installing needs the production server (`npm run build` then `npm start`, or Docker) and either `localhost` or HTTPS.
+
 ## How to use it
 
 A first session takes about ten minutes. The app shows the same four steps as a quick guide along the top.
