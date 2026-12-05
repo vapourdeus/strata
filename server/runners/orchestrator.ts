@@ -2,6 +2,7 @@ import type { AgentModelId, AgentRunnerStatus } from '../../src/types/strata';
 import { RUNNERS } from '../../src/lib/runners';
 import { MODEL_CATALOG, modelLabel } from '../../src/lib/models';
 import { AI_PROVIDERS, type AiProvider, type AuthService } from '../auth/oauth';
+import { actingMember } from '../access/acting';
 import type { Config } from '../config';
 import { streamLines, tidyCopy } from '../util';
 
@@ -182,21 +183,26 @@ export class Orchestrator {
     );
   }
 
-  /** Accounts that can run `id` right now, in the order they were added, then the env key. */
-  async candidates(id: AgentModelId): Promise<Candidate[]> {
+  /**
+   * Accounts that can run `id` right now for the person asking: their own first, then shared
+   * ones, then the server's own CLI login if nothing is shared, then the env key.
+   */
+  async candidates(id: AgentModelId, memberId = actingMember.getStore()?.id): Promise<Candidate[]> {
     if (this.config.runnerMode === 'local') return [];
     const provider = providerFor(id);
     const meta = AI_PROVIDERS[provider];
-    const [accounts, cli] = await Promise.all([this.auth.aiAccounts(provider), this.auth.cli(meta.cli)]);
+    const [accounts, cli] = await Promise.all([this.auth.usableAccounts(provider, memberId), this.auth.cli(meta.cli)]);
     const now = Date.now();
     const out: Candidate[] = [];
     for (const a of accounts) {
       if (a.limitedUntil && a.limitedUntil > now) continue;
       if (a.method === 'api-key' && a.apiKey) out.push({ backend: API_BACKEND[provider], accountId: a.id, apiKey: a.apiKey });
       else if (a.method === 'cli' && cli.ok) out.push({ backend: CLI_BACKEND[provider], accountId: a.id, env: a.configDir && meta.dirEnv ? { [meta.dirEnv]: a.configDir } : undefined });
+      else if (a.method === 'token' && cli.ok && meta.tokenEnv && a.apiKey && a.configDir && meta.dirEnv)
+        out.push({ backend: CLI_BACKEND[provider], accountId: a.id, env: { [meta.tokenEnv]: a.apiKey, [meta.dirEnv]: a.configDir } });
     }
-    // Nothing connected yet: a CLI already signed in on this machine still works.
-    if (!accounts.length && cli.ok) out.push({ backend: CLI_BACKEND[provider] });
+    // Nothing shared yet: a CLI already signed in on this server still works for everyone.
+    if (!accounts.some((a) => !a.memberId) && cli.ok) out.push({ backend: CLI_BACKEND[provider] });
     const envKey = this.config.env[meta.keyEnv];
     if (envKey) out.push({ backend: API_BACKEND[provider], apiKey: envKey });
     return out;
@@ -212,7 +218,7 @@ export class Orchestrator {
     const now = Date.now();
     return Promise.all(
       Object.values(RUNNERS).map(async (r) => {
-        const [cands, accounts] = await Promise.all([this.candidates(r.id), this.auth.aiAccounts(providerFor(r.id))]);
+        const [cands, accounts] = await Promise.all([this.candidates(r.id), this.auth.usableAccounts(providerFor(r.id))]);
         const limited = accounts.length > 0 && accounts.every((a) => a.limitedUntil && a.limitedUntil > now);
         const model = (await this.model(r.id, 'api')) || undefined;
         return { ...r, name: model ? modelLabel(model) : r.name, model, backend: cands[0]?.backend ?? 'local', available: cands.length > 0, accounts: cands.length, limited };

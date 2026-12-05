@@ -49,6 +49,8 @@ type WithChanges = { changes?: Change[] };
 
 export default function App({ session, refreshSession }: { session?: AccessSession; refreshSession?: () => Promise<void> } = {}) {
   const signedIn = session?.user ?? null;
+  // Same rule as the server: the owner account, or whoever is at this computer in Just me mode.
+  const isWorkspaceOwner = !session || (session.mode === 'local' ? session.local : session.user?.role === 'owner');
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   // Reopen the project you were in after a reload instead of the example canvas.
   const [projectId, setProjectId] = useState<ProjectId>(() => localStorage.getItem('strata.project') || '');
@@ -505,9 +507,16 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
     await Promise.all([ws.refreshRunners(), ws.reload()]);
   };
 
-  const addAiAccount = async (key: ProviderKey, method: 'cli' | 'api-key', apiKey?: string) => {
-    setProviders((await post<{ providers: ProviderStatus[] }>(`/api/auth/${key}/accounts`, { method, apiKey })).providers);
+  const addAiAccount = async (key: ProviderKey, method: 'cli' | 'api-key' | 'token', secret?: string, shared?: boolean) => {
+    const body = method === 'token' ? { method, token: secret, shared } : { method, apiKey: secret, shared };
+    setProviders((await post<{ providers: ProviderStatus[] }>(`/api/auth/${key}/accounts`, body)).providers);
     await ws.refreshRunners();
+  };
+
+  const startDeviceSignIn = async (key: ProviderKey, shared?: boolean) => {
+    const res = await post<{ url: string; providers: ProviderStatus[] }>(`/api/auth/${key}/device`, { shared });
+    setProviders(res.providers);
+    window.open(res.url, '_blank', 'noopener');
   };
 
   const removeAiAccount = async (id: string) => {
@@ -800,7 +809,10 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
         onConnect={connectProvider}
         onDisconnect={disconnectProvider}
         onAddAccount={addAiAccount}
+        onStartDevice={startDeviceSignIn}
         onRemoveAccount={removeAiAccount}
+        onRefresh={refreshProviders}
+        isOwner={isWorkspaceOwner}
         onFinishPath={(path, guide, driveUrl) => void finishOnboarding(path, guide, driveUrl)}
         onClose={() => {
           setOnboardingOpen(false);

@@ -81,7 +81,13 @@ A first session takes about ten minutes. The app shows the same four steps as a 
 
 On first launch Strata looks for the `claude`, `codex`, `gemini` and `gh` CLIs on your machine. Click **Use CLI session** for each one you are signed in to. No CLI? Paste an API key instead, or skip and use the local runner.
 
-You can connect more than one account per provider. Click **Add account** to add another API key, or to sign a second Claude or Codex account in to its own folder: Strata shows the command to run (it uses `CLAUDE_CONFIG_DIR` or `CODEX_HOME`). When an account reports a usage or rate limit, Strata pauses it for an hour and carries on with the next one. Gemini's CLI keeps one sign-in per machine, so extra Gemini accounts are API keys.
+In Team and Public mode, everyone connects their own AI accounts, so their work runs on their own plans (in Just me mode, every account is yours):
+
+- **ChatGPT / Codex:** click **Sign in with ChatGPT**. Strata shows a link and a one-time code; sign in in your own browser (it uses `codex login --device-auth` on the server, in a folder of your own).
+- **Claude:** run `claude setup-token` on your own computer and paste the token under **Use your Claude subscription**.
+- **Any provider:** paste an API key.
+
+Your own accounts are used first, then accounts the owner shares with everyone (including the server's own CLI sign-in). Nobody can see or use a teammate's personal account. When an account reports a usage or rate limit, Strata pauses it for an hour and carries on with the next one. The owner can also add further CLI sign-ins on the server, each in its own folder (`CLAUDE_CONFIG_DIR` or `CODEX_HOME`).
 
 ### 2. Shape the idea on Canvas
 

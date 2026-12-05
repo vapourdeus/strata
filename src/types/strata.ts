@@ -391,7 +391,14 @@ export interface ProviderStatus {
 export interface AiAccountView {
   id: string;
   label: string;
-  method: 'cli' | 'api-key';
+  /** `token` is a Claude subscription token from `claude setup-token`. */
+  method: 'cli' | 'api-key' | 'token';
+  /** Shared with the whole workspace, rather than one person's own account. */
+  shared: boolean;
+  /** The viewer may remove it: their own account, or a shared one if they own the workspace. */
+  canRemove: boolean;
+  /** Codex browser sign-in in progress: open this link and enter the code. */
+  device?: { url: string; code: string; expiresAt: number };
   /** For CLI accounts: the command that signs this account in. */
   signInCommand?: string;
   signedIn: boolean;

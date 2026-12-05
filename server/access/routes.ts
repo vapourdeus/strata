@@ -3,6 +3,7 @@ import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { AccessError, SESSION_COOKIE, type AccessService, type UserView } from './service';
 import { inviteMail, mailSettings, sendMail, type MailContext } from '../integrations/mail';
+import { actingMember, type Actor } from './acting';
 import { shareInstallHints, type ShareService } from './share';
 
 const LOOPBACK_ADDRS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
@@ -57,8 +58,16 @@ export function accessGuard(access: AccessService): MiddlewareHandler {
     const res = await authorize(access, { peer: peerOf(c), host: hostOf(c), cookie: c.req.header('cookie') });
     if (!res.ok) return c.json({ error: res.error, code: res.code }, res.status);
     c.set('who' as never, res.who as never);
-    return next();
+    const actor = actorOf(res.who);
+    return actor ? actingMember.run(actor, () => next()) : next();
   };
+}
+
+/** Signed-in people act as themselves; in Just me mode the person at this computer is the owner. */
+function actorOf(w: Who): Actor | undefined {
+  if (w.user) return { id: w.user.memberId, isOwner: w.user.role === 'owner' };
+  if (w.mode === 'local' && w.local) return { id: 'local', isOwner: true };
+  return undefined;
 }
 
 const who = (c: Context) => c.get('who' as never) as Who;
