@@ -13,6 +13,8 @@ Self-hosted. MIT licensed. Runs on the Claude, Codex and Gemini accounts you alr
 [![Self-hosted](https://img.shields.io/badge/self--hosted-yes-3f3f46?style=flat-square)](#quickstart)
 [![Docker](https://img.shields.io/badge/docker-ready-3f3f46?style=flat-square)](#run-with-docker)
 
+<a href="https://multiversesystems.dev/"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/brand/built-by-multiverse-systems-dark.png" /><img src="docs/brand/built-by-multiverse-systems-light.png" height="44" alt="Built by Multiverse Systems" /></picture></a>
+
 [Quickstart](#quickstart) · [How to use it](#how-to-use-it) · [Share with your team](#share-with-your-team) · [Deploy](#deploy-on-your-own-server) · [Configuration](#configuration) · [FAQ](#faq)
 
 <br />
