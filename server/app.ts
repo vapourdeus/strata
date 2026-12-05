@@ -7,7 +7,7 @@ import { ShareService } from './access/share';
 import { accessGuard, accessRoutes } from './access/routes';
 import { loadConfig, type Config } from './config';
 import { openDb } from './db/client';
-import { seedIfEmpty } from './db/seed';
+import { ensureConnectors } from './db/seed';
 import { Store } from './db/store';
 import { Hub } from './events';
 import { Orchestrator } from './runners/orchestrator';
@@ -20,13 +20,13 @@ import { fileRoutes } from './routes/files';
 import { connectorRoutes } from './routes/connectors';
 import { importRoutes } from './routes/import';
 import { feedbackApi, feedbackRoutes } from './routes/feedback';
+import { emailRoutes } from './routes/email';
 import { syncRoots } from './integrations/mirror';
 
 export interface CreateOptions {
   config?: Partial<Config>;
   fetch?: typeof fetch;
   detectCli?: (cli: string) => Promise<{ ok: boolean; version: string }>;
-  seed?: boolean;
 }
 
 const MIME: Record<string, string> = {
@@ -40,6 +40,7 @@ const MIME: Record<string, string> = {
   '.gif': 'image/gif',
   '.webp': 'image/webp',
   '.json': 'application/json',
+  '.webmanifest': 'application/manifest+json',
   '.pdf': 'application/pdf',
   '.txt': 'text/plain; charset=utf-8',
   '.md': 'text/markdown; charset=utf-8',
@@ -64,7 +65,7 @@ export async function createApp(opts: CreateOptions = {}) {
   fs.mkdirSync(config.dataDir, { recursive: true });
   const db = await openDb(config.dbUrl);
   const store = new Store(db);
-  if (opts.seed !== false) await seedIfEmpty(store);
+  await ensureConnectors(store);
   const fetchFn = opts.fetch ?? fetch;
   // eslint-disable-next-line prefer-const
   let ctx: AppContext;
@@ -109,7 +110,8 @@ export async function createApp(opts: CreateOptions = {}) {
   app.use('/floorplans/*', accessGuard(ctx.access));
 
   app.get('/api/health', (c) => c.json({ ok: true, runnerMode: config.runnerMode }));
-  app.route('/api/access', accessRoutes(ctx.access, ctx.share));
+  app.route('/api/access', accessRoutes(ctx.access, ctx.share, undefined, ctx));
+  app.route('/api', emailRoutes(ctx));
   app.route('/api', workspaceRoutes(ctx));
   app.route('/api/auth', authRoutes(auth, store, config));
   app.route('/api', canvasRoutes(ctx));

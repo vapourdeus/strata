@@ -20,7 +20,7 @@ describe('database, seed and workspace sync', () => {
   it('keeps seed order for boards that list newest first', async () => {
     const t = await makeApp();
     const { data } = await t.get('/api/workspace');
-    const { INITIAL_TASKS } = await import('../src/data/mockData');
+    const { INITIAL_TASKS } = await import('./fixtures/sample');
     expect(data.tasks.map((x: { id: string }) => x.id)).toEqual(INITIAL_TASKS.map((x) => x.id));
   });
 

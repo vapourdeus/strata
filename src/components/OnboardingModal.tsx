@@ -1,13 +1,18 @@
-import React, { useState } from 'react';
-import { Check, ArrowRight, X, Workflow, Download, Kanban } from 'lucide-react';
-import type { ProviderKey, ProviderStatus } from '../types/strata';
+import React, { useEffect, useState } from 'react';
+import { Check, ArrowRight, X, Workflow, Download, Plus, Copy } from 'lucide-react';
+import type { AiAccountView, ProviderKey, ProviderStatus } from '../types/strata';
 
 interface OnboardingModalProps {
   open: boolean;
   providers: ProviderStatus[];
   onConnect: (key: ProviderKey, secret?: string) => Promise<void>;
   onDisconnect: (key: ProviderKey) => Promise<void>;
-  onFinishPath: (path: 'canvas' | 'import' | 'sample', enableGuide: boolean, driveUrl: string) => void;
+  onAddAccount: AddAccount;
+  onStartDevice: StartDeviceSignIn;
+  onRemoveAccount: (id: string) => Promise<void>;
+  onRefresh: () => Promise<void>;
+  isOwner: boolean;
+  onFinishPath: (path: 'canvas' | 'import', enableGuide: boolean, driveUrl: string) => void;
   onClose: () => void;
 }
 
@@ -121,11 +126,219 @@ const ProviderRow: React.FC<{
   );
 };
 
+const accountStatus = (a: AiAccountView) =>
+  a.limitedUntil
+    ? `At its usage limit until ${new Date(a.limitedUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+    : a.method === 'api-key' || a.method === 'token'
+      ? `${a.method === 'token' ? 'Subscription' : 'API key'}, ${a.keyHint ?? ''}`
+      : a.signedIn
+        ? 'Signed in'
+        : 'Waiting for sign-in';
+
+export type AddAccount = (key: ProviderKey, method: 'cli' | 'api-key' | 'token', secret?: string, shared?: boolean) => Promise<void>;
+export type StartDeviceSignIn = (key: ProviderKey, shared?: boolean) => Promise<void>;
+
+const smallButton = 'h-8 px-3 rounded-[8px] bg-subtle border border-hairline hover:border-strong text-[12px] text-primary cursor-pointer disabled:opacity-40';
+const secretInput = 'flex-1 min-w-0 h-8 px-3 rounded-[8px] bg-canvas border border-hairline font-mono text-[12px] text-primary outline-none focus:border-strong';
+
+/**
+ * Claude, Codex or Gemini. Everyone connects their own accounts (ChatGPT browser sign-in, a Claude
+ * subscription token, or API keys); the owner can also share accounts and the server's own CLI.
+ */
+const AiProviderRow: React.FC<{
+  status: ProviderStatus | undefined;
+  providerKey: ProviderKey;
+  name: string;
+  isOwner: boolean;
+  onConnect: (key: ProviderKey, secret?: string) => Promise<void>;
+  onAddAccount: AddAccount;
+  onStartDevice: StartDeviceSignIn;
+  onRemoveAccount: (id: string) => Promise<void>;
+  onRefresh: () => Promise<void>;
+}> = ({ status, providerKey, name, isOwner, onConnect, onAddAccount, onStartDevice, onRemoveAccount, onRefresh }) => {
+  const [busy, setBusy] = useState(false);
+  const [adding, setAdding] = useState<null | 'key' | 'token'>(null);
+  const [secret, setSecret] = useState('');
+  const [share, setShare] = useState(isOwner);
+  const [error, setError] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const accounts = status?.accounts ?? [];
+  const serverCli = !!status?.cliDetected;
+  const hasServerLogin = accounts.some((a) => a.shared && a.method === 'cli' && !a.signInCommand && !a.device);
+  const pending = accounts.some((a) => a.device);
+
+  // While a ChatGPT sign-in is open in someone's browser, check back until it completes.
+  useEffect(() => {
+    if (!pending) return;
+    const timer = setInterval(() => void onRefresh(), 3000);
+    return () => clearInterval(timer);
+  }, [pending, onRefresh]);
+
+  const act = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+      setSecret('');
+      setAdding(null);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copy = (id: string, text: string) => {
+    void navigator.clipboard.writeText(text);
+    setCopiedId(id);
+  };
+
+  return (
+    <div className="p-4 space-y-2.5">
+      <div className="min-w-0">
+        <div className="text-[13.5px] font-medium text-primary">{name}</div>
+        <div className="text-[12px] text-muted mt-0.5">{status?.detail || SUBTITLES[providerKey]}</div>
+      </div>
+
+      {accounts.length > 0 && (
+        <ul className="space-y-1.5">
+          {accounts.map((a, i) => (
+            <li key={a.id} className="px-3 py-2 rounded-[8px] bg-canvas border border-hairline space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-[12px]">
+                <span className="text-primary truncate">
+                  {accounts.length > 1 && <span className="text-muted tabular-nums">{i + 1}. </span>}
+                  {a.label}
+                  <span className="text-muted"> · {a.shared ? 'Shared' : 'Just you'}</span>
+                </span>
+                <span className="flex items-center gap-3 shrink-0">
+                  <span className="text-muted">{accountStatus(a)}</span>
+                  {a.canRemove && (
+                    <button onClick={() => void act(() => onRemoveAccount(a.id))} disabled={busy} className="text-muted hover:text-primary cursor-pointer">
+                      Remove
+                    </button>
+                  )}
+                </span>
+              </div>
+              {a.device && (
+                <div className="space-y-1.5">
+                  <div className="text-[11.5px] text-secondary">
+                    Open{' '}
+                    <a href={a.device.url} target="_blank" rel="noreferrer" className="underline underline-offset-2 text-primary">
+                      {a.device.url}
+                    </a>{' '}
+                    and enter this code. Only use it for a sign-in you started here.
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <code className="px-2.5 py-1 rounded-[6px] bg-subtle font-mono text-[14px] tracking-wider text-primary">{a.device.code}</code>
+                    <button onClick={() => copy(a.id, a.device!.code)} className="px-2 h-7 rounded-[6px] bg-subtle border border-hairline text-[11px] text-secondary hover:text-primary flex items-center gap-1 cursor-pointer">
+                      <Copy className="w-3 h-3" strokeWidth={1.5} />
+                      {copiedId === a.id ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                </div>
+              )}
+              {a.signInCommand && !a.signedIn && (
+                <div className="space-y-1">
+                  <div className="text-[11.5px] text-muted">Run this in a terminal on the server and sign in with the other account{providerKey === 'claude' ? ', then type /login' : ''}:</div>
+                  <div className="flex gap-1.5">
+                    <code className="flex-1 min-w-0 truncate px-2 py-1 rounded-[6px] bg-subtle font-mono text-[11px] text-primary">{a.signInCommand}</code>
+                    <button
+                      onClick={() => copy(a.id, a.signInCommand!)}
+                      aria-label="Copy command"
+                      className="px-2 rounded-[6px] bg-subtle border border-hairline text-[11px] text-secondary hover:text-primary flex items-center gap-1 cursor-pointer"
+                    >
+                      <Copy className="w-3 h-3" strokeWidth={1.5} />
+                      {copiedId === a.id ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <div className="flex flex-wrap gap-2">
+        {providerKey === 'codex' && (
+          <button onClick={() => void act(() => onStartDevice(providerKey, share))} disabled={busy} className={smallButton}>
+            Sign in with ChatGPT
+          </button>
+        )}
+        {providerKey === 'claude' && (
+          <button onClick={() => setAdding(adding === 'token' ? null : 'token')} className={smallButton}>
+            Use your Claude subscription
+          </button>
+        )}
+        <button onClick={() => setAdding(adding === 'key' ? null : 'key')} className={`${smallButton} flex items-center gap-1.5`}>
+          <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
+          <span>API key</span>
+        </button>
+        {isOwner && serverCli && !hasServerLogin && (
+          <button onClick={() => void act(() => onConnect(providerKey))} disabled={busy} className={smallButton}>
+            Share this server's CLI sign-in
+          </button>
+        )}
+        {isOwner && serverCli && hasServerLogin && providerKey !== 'gemini' && (
+          <button onClick={() => void act(() => onAddAccount(providerKey, 'cli', undefined, true))} disabled={busy} className={smallButton}>
+            Another CLI sign-in on the server
+          </button>
+        )}
+      </div>
+
+      {adding && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (secret.trim()) void act(() => onAddAccount(providerKey, adding === 'token' ? 'token' : 'api-key', secret.trim(), share));
+          }}
+          className="space-y-1.5"
+        >
+          {adding === 'token' && (
+            <p className="text-[11.5px] text-muted leading-relaxed">
+              On your own computer, run <code className="font-mono text-primary">claude setup-token</code>, sign in, and paste the token it prints. It runs on your
+              Claude plan.
+            </p>
+          )}
+          <div className="flex gap-2">
+            <input
+              autoFocus
+              type="password"
+              autoComplete="off"
+              value={secret}
+              onChange={(e) => setSecret(e.target.value)}
+              placeholder={adding === 'token' ? 'Claude subscription token' : `${name} API key`}
+              aria-label={adding === 'token' ? 'Claude subscription token' : `${name} API key`}
+              className={secretInput}
+            />
+            <button type="submit" disabled={busy || !secret.trim()} className="h-8 px-3 rounded-[8px] btn-primary text-[12px] font-medium cursor-pointer disabled:opacity-40">
+              Save
+            </button>
+          </div>
+        </form>
+      )}
+
+      {isOwner && (
+        <label className="flex items-center gap-2 text-[12px] text-secondary cursor-pointer select-none">
+          <input type="checkbox" checked={share} onChange={(e) => setShare(e.target.checked)} className="accent-[var(--accent)]" />
+          <span>Share new accounts with everyone in this workspace</span>
+        </label>
+      )}
+      {accounts.length > 1 && <div className="text-[11.5px] text-muted">Your own accounts are used first, then shared ones. When one hits its usage limit, Strata moves to the next.</div>}
+      {error && <div className="text-[12px] text-secondary">{error}</div>}
+    </div>
+  );
+};
+
 export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   open,
   providers,
   onConnect,
   onDisconnect,
+  onAddAccount,
+  onStartDevice,
+  onRemoveAccount,
+  onRefresh,
+  isOwner,
   onFinishPath,
   onClose,
 }) => {
@@ -165,7 +378,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 />
               </svg>
             </div>
-            <span className="text-[14px] font-semibold text-primary">Strata setup</span>
+            <span className="text-[14px] font-medium text-primary">Strata setup</span>
             <span className="text-[12px] text-muted">· Step {step} of 3</span>
           </div>
 
@@ -183,9 +396,9 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           {step === 1 && (
             <div className="space-y-4">
               <div>
-                <h2 className="text-[18px] font-semibold text-primary">Connect your AI accounts</h2>
+                <h2 className="text-[18px] font-medium text-primary">Connect your AI accounts</h2>
                 <p className="text-[13px] text-secondary mt-1 leading-relaxed">
-                  Strata detects the Claude, Codex and Gemini CLIs you are already signed in to and runs them inside your workspace on your existing plans. API keys work as a fallback.
+                  Connect your own Claude, ChatGPT and Gemini accounts so your work runs on your plans. Sign in with ChatGPT, paste a Claude subscription token, or add API keys. Add several and Strata switches when one runs out.
                 </p>
               </div>
 
@@ -197,7 +410,18 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                     ['gemini', 'Gemini'],
                   ] as const
                 ).map(([key, name]) => (
-                  <ProviderRow key={key} providerKey={key} name={name} status={byKey(key)} onConnect={onConnect} onDisconnect={onDisconnect} />
+                  <AiProviderRow
+                    key={key}
+                    providerKey={key}
+                    name={name}
+                    status={byKey(key)}
+                    isOwner={isOwner}
+                    onConnect={onConnect}
+                    onAddAccount={onAddAccount}
+                    onStartDevice={onStartDevice}
+                    onRemoveAccount={onRemoveAccount}
+                    onRefresh={onRefresh}
+                  />
                 ))}
               </div>
 
@@ -220,7 +444,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           {step === 2 && (
             <div className="space-y-4">
               <div>
-                <h2 className="text-[18px] font-semibold text-primary">Connect repos and cloud files</h2>
+                <h2 className="text-[18px] font-medium text-primary">Connect repos and cloud files</h2>
                 <p className="text-[13px] text-secondary mt-1 leading-relaxed">
                   Link GitHub for pull requests and direct merges, and mirror a Google Drive or SharePoint folder into your Files tab. You can change these anytime in Connectors.
                 </p>
@@ -262,7 +486,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           {step === 3 && (
             <div className="space-y-4">
               <div>
-                <h2 className="text-[18px] font-semibold text-primary">How do you want to start?</h2>
+                <h2 className="text-[18px] font-medium text-primary">How do you want to start?</h2>
                 <p className="text-[13px] text-secondary mt-1 leading-relaxed">
                   Pick a starting point. The question mark at the bottom of the sidebar opens a guided walkthrough any time.
                 </p>
@@ -281,12 +505,6 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                     title: 'Import an existing repo and Claude or Codex chat',
                     desc: 'Scan your codebase into an interactive Floorplan map and migrate your existing conversation context in one prompt.',
                     icon: <Download className="w-4 h-4 text-secondary" strokeWidth={1.5} />,
-                  },
-                  {
-                    id: 'sample' as const,
-                    title: 'Explore the Teenyverse sample workspace',
-                    desc: 'Jump straight into a running project with a Tasks board, Floorplan Blueprints, synced Drive Files and active Agent threads.',
-                    icon: <Kanban className="w-4 h-4 text-secondary" strokeWidth={1.5} />,
                   },
                 ].map((opt) => (
                   <button

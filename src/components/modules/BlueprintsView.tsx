@@ -118,13 +118,24 @@ export const BlueprintsView: React.FC<BlueprintsViewProps> = ({
         )}
       </div>
 
+      {tab === 'floorplan' && !project.floorplanUrl && (
+        <div className="flex-1 flex items-center justify-center p-6">
+          <div className="max-w-[420px] text-center space-y-2">
+            <h2 className="text-[16px] font-medium text-primary">No architecture map yet</h2>
+            <p className="text-[13px] text-secondary leading-relaxed">
+              Click Finalize design on the Canvas, or import an existing codebase, and Strata draws the system map here.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* 1. Embedded interactive Floorplan map + Floating Fast Ask Bar */}
-      {tab === 'floorplan' && (
+      {tab === 'floorplan' && project.floorplanUrl && (
         <div className="flex-1 w-full h-full bg-canvas overflow-hidden relative">
           <iframe
             ref={iframeRef}
             title={`${project.name} Floorplan`}
-            src={`${project.floorplanUrl ?? `/floorplan/${project.floorplanSlug}/index.html`}#tour=0&ask=host`}
+            src={`${project.floorplanUrl}#tour=0&ask=host`}
             onLoad={() => {
               try {
                 const win = iframeRef.current?.contentWindow as (Window & {
@@ -333,7 +344,7 @@ export const BlueprintsView: React.FC<BlueprintsViewProps> = ({
                   <div className="text-[12px] font-mono text-muted mb-1">
                     {activeDoc.id} · {activeDoc.category}
                   </div>
-                  <h1 className="text-[22px] font-semibold text-primary">{activeDoc.title}</h1>
+                  <h1 className="text-[22px] font-medium text-primary">{activeDoc.title}</h1>
                   <p className="text-[14px] text-secondary mt-2 leading-relaxed">{activeDoc.summary}</p>
                 </div>
 

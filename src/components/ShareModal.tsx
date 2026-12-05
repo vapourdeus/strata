@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Check, Copy, Globe, Laptop, Network, Server, Users, Wifi, X } from 'lucide-react';
 import { accessApi, type AccessSession, type AccessUser, type InviteSummary, type ShareStatus } from '../lib/access';
-import { ApiError } from '../lib/api';
+import { api, ApiError } from '../lib/api';
+import { EmailSetup, type EmailStatus } from './EmailSetup';
 
 interface Props {
   open: boolean;
@@ -65,20 +66,29 @@ export function ShareModal({ open, session, onClose, onChanged }: Props) {
   const [ownerForm, setOwnerForm] = useState<{ name: string; email: string; password: string } | null>(null);
   const [inviteBase, setInviteBase] = useState('');
   const [newInvite, setNewInvite] = useState<string | null>(null);
+  const [emailStatus, setEmailStatus] = useState<EmailStatus | null>(null);
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [emailNote, setEmailNote] = useState<string | null>(null);
 
   const isOwner = session.mode === 'local' ? session.local : session.user?.role === 'owner';
   const shared = session.mode !== 'local';
 
   const load = useCallback(async () => {
-    const [s, p] = await Promise.all([accessApi.share().catch(() => null), accessApi.members().catch(() => ({ users: [], invites: [] }))]);
+    const [s, p, e] = await Promise.all([
+      accessApi.share().catch(() => null),
+      accessApi.members().catch(() => ({ users: [], invites: [] })),
+      api<EmailStatus>('/api/settings/email').catch(() => ({ configured: false })),
+    ]);
     setShare(s);
     setPeople(p);
+    setEmailStatus(e);
   }, []);
 
   useEffect(() => {
     if (!open) return;
     setError(null);
     setNewInvite(null);
+    setEmailNote(null);
     void load();
   }, [open, load, session.mode]);
 
@@ -147,7 +157,7 @@ export function ShareModal({ open, session, onClose, onChanged }: Props) {
         <div className="px-6 py-4 border-b border-hairline flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
             <Users className="w-4 h-4 text-secondary" strokeWidth={1.5} />
-            <span className="text-[14px] font-semibold text-primary">Share and invite</span>
+            <span className="text-[14px] font-medium text-primary">Share and invite</span>
           </div>
           <button onClick={onClose} className="text-muted hover:text-primary cursor-pointer" aria-label="Close">
             <X className="w-4 h-4" strokeWidth={1.5} />
@@ -331,6 +341,30 @@ export function ShareModal({ open, session, onClose, onChanged }: Props) {
                     </button>
                   </div>
                   {newInvite && <CopyField value={newInvite} />}
+                  {emailStatus?.configured ? (
+                    <form
+                      className="flex gap-2"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const to = inviteEmail.trim();
+                        if (!to) return;
+                        void run('email-invite', async () => {
+                          const res = await accessApi.emailInvite(to, inviteBase);
+                          setEmailNote(res.sent ? `Invite emailed to ${to}.` : `Could not email ${to}: ${res.sendError}. Create a link and send it yourself.`);
+                          setInviteEmail('');
+                          await load();
+                        });
+                      }}
+                    >
+                      <input type="email" value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} placeholder="name@company.com" aria-label="Email address to invite" className={inputCls} />
+                      <button type="submit" className={primaryBtn} disabled={busy === 'email-invite' || !inviteEmail.trim()}>
+                        Email invite
+                      </button>
+                    </form>
+                  ) : (
+                    <p className="text-[12px] text-muted">Set up email below to send invites straight to people's inboxes.</p>
+                  )}
+                  {emailNote && <p className="text-[12px] text-secondary">{emailNote}</p>}
                 </div>
               ) : (
                 <p className="text-[12px] text-muted">Start one of the options above to get a link your team can open.</p>
@@ -351,6 +385,10 @@ export function ShareModal({ open, session, onClose, onChanged }: Props) {
                 </div>
               )}
             </Section>
+          )}
+
+          {shared && isOwner && (
+            <EmailSetup isOwner status={emailStatus} onChanged={() => void load()} />
           )}
 
           {people.users.length > 0 && (

@@ -1,21 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  INITIAL_BLUEPRINTS,
-  INITIAL_CANVAS_BOARDS,
-  INITIAL_CANVAS_EDGES,
-  INITIAL_CANVAS_MESSAGES,
-  INITIAL_CANVAS_NODES,
-  INITIAL_CONNECTORS,
-  INITIAL_CONTEXT_DOCS,
-  INITIAL_DRIVE_FILES,
-  INITIAL_FEEDBACK,
-  INITIAL_PROJECTS,
-  INITIAL_TASKS,
-  INITIAL_THEMES,
-  INITIAL_THREADS,
-  MEMBERS,
-  RUNNERS,
-} from '../data/mockData';
+import { MEMBERS } from './members';
+import { RUNNERS } from './runners';
 import type {
   AgentModelId,
   AgentRunner,
@@ -42,20 +27,20 @@ export type SyncStatus = 'loading' | 'live' | 'offline';
 /** Collections the server orders newest first. */
 const PREPEND: CollectionName[] = ['files', 'threads', 'tasks', 'feedback'];
 
-const MOCK: Collections = {
-  projects: INITIAL_PROJECTS,
-  boards: INITIAL_CANVAS_BOARDS,
-  nodes: INITIAL_CANVAS_NODES,
-  edges: INITIAL_CANVAS_EDGES,
-  roomMessages: INITIAL_CANVAS_MESSAGES,
-  files: INITIAL_DRIVE_FILES,
-  connectors: INITIAL_CONNECTORS,
-  threads: INITIAL_THREADS,
-  contextDocs: INITIAL_CONTEXT_DOCS,
-  blueprints: INITIAL_BLUEPRINTS,
-  tasks: INITIAL_TASKS,
-  feedback: INITIAL_FEEDBACK,
-  themes: INITIAL_THEMES,
+const EMPTY: Collections = {
+  projects: [],
+  boards: [],
+  nodes: [],
+  edges: [],
+  roomMessages: [],
+  files: [],
+  connectors: [],
+  threads: [],
+  contextDocs: [],
+  blueprints: [],
+  tasks: [],
+  feedback: [],
+  themes: [],
 };
 
 export function applyChanges(cols: Collections, changes: Change[]): Collections {
@@ -81,10 +66,9 @@ export function applyChanges(cols: Collections, changes: Change[]): Collections 
 /**
  * Live workspace state. Reads the snapshot from the server, applies broadcast changes from other
  * tabs and agents, and persists local edits (debounced per item, so drags stay smooth).
- * Falls back to the bundled sample workspace when the API is not running.
  */
 export function useWorkspace(projectId: string, boardId: string | undefined, onNotice: (text: string) => void) {
-  const [cols, setCols] = useState<Collections>(MOCK);
+  const [cols, setCols] = useState<Collections>(EMPTY);
   const colsRef = useRef(cols);
   const [status, setStatus] = useState<SyncStatus>('loading');
   const statusRef = useRef<SyncStatus>('loading');
@@ -110,7 +94,7 @@ export function useWorkspace(projectId: string, boardId: string | undefined, onN
     try {
       const snap = await api<WorkspaceSnapshot>('/api/workspace');
       const next = {} as Record<CollectionName, unknown[]>;
-      for (const k of Object.keys(MOCK) as CollectionName[]) next[k] = snap[k] ?? [];
+      for (const k of Object.keys(EMPTY) as CollectionName[]) next[k] = snap[k] ?? [];
       replace(next as Collections);
       if (snap.members?.length) setMembers(Object.fromEntries(snap.members.map((m) => [m.id, m])) as Record<MemberId, Member>);
       if (snap.runners?.length) setRunners(Object.fromEntries(snap.runners.map((r) => [r.id, r])) as Record<AgentModelId, AgentRunnerStatus>);

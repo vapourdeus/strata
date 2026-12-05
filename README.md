@@ -50,7 +50,7 @@ npm install
 npm run dev
 ```
 
-Open **http://localhost:5173**. The first run creates a local database with a sample workspace so you can click around straight away.
+Open **http://localhost:5173**. Strata starts empty, with no premade projects. Setup then helps you connect your AI accounts and create your first project.
 
 > **Windows:** if PowerShell says "running scripts is disabled on this system", type `npm.cmd` instead of `npm` (for example `npm.cmd install` and `npm.cmd run dev`). It is the same command without the blocked script wrapper.
 
@@ -67,6 +67,10 @@ Open **http://localhost:8787**. One container serves the API, live sync and the 
 
 CLIs on your host are not visible inside the container, so with Docker add API keys to `.env` (see [Configuration](#configuration)).
 
+### Install it as an app
+
+Strata is a progressive web app. In Chrome or Edge, click the install icon in the address bar; on iPhone or iPad, use Share, Add to Home Screen. It then opens in its own window. Installing needs the production server (`npm run build` then `npm start`, or Docker) and either `localhost` or HTTPS.
+
 ## How to use it
 
 A first session takes about ten minutes. The app shows the same four steps as a quick guide along the top.
@@ -77,6 +81,14 @@ A first session takes about ten minutes. The app shows the same four steps as a 
 
 On first launch Strata looks for the `claude`, `codex`, `gemini` and `gh` CLIs on your machine. Click **Use CLI session** for each one you are signed in to. No CLI? Paste an API key instead, or skip and use the local runner.
 
+In Team and Public mode, everyone connects their own AI accounts, so their work runs on their own plans (in Just me mode, every account is yours):
+
+- **ChatGPT / Codex:** click **Sign in with ChatGPT**. Strata shows a link and a one-time code; sign in in your own browser (it uses `codex login --device-auth` on the server, in a folder of your own).
+- **Claude:** run `claude setup-token` on your own computer and paste the token under **Use your Claude subscription**.
+- **Any provider:** paste an API key.
+
+Your own accounts are used first, then accounts the owner shares with everyone (including the server's own CLI sign-in). Nobody can see or use a teammate's personal account. When an account reports a usage or rate limit, Strata pauses it for an hour and carries on with the next one. The owner can also add further CLI sign-ins on the server, each in its own folder (`CLAUDE_CONFIG_DIR` or `CODEX_HOME`).
+
 ### 2. Shape the idea on Canvas
 
 <img src="docs/screenshots/canvas.png" alt="Canvas with notes, a wireframe and room chat" width="720" />
@@ -84,6 +96,7 @@ On first launch Strata looks for the `claude`, `codex`, `gemini` and `gh` CLIs o
 - Click **Add note** to drop an idea, or type in the prompt bar at the bottom and pick **Note**, **Wireframe**, **Visual** or **File** to have a model draft it for you.
 - Drag files (PDF, TXT, MD, CSV, HTML) straight onto the board.
 - Open **Room chat** to talk with your team. Type `@ai` to pull a model into the conversation.
+- Select a card to comment on it or delete it (the Delete key works too).
 - Everyone who opens the same Strata server sees each other's cursors and edits live (see [Can my team use it together?](#faq)).
 
 When the board feels right, click **Finalize design**. A frontier model asks you a few clarifying questions, writes a brief, then generates:
@@ -144,7 +157,9 @@ Strata starts in **Just me** mode: no sign-in, and it only opens on your compute
    - **Same Wi-Fi** for people in the room.
    - **Tailscale** for a private team network anywhere, with HTTPS.
    - **Public link** for a temporary https link through Cloudflare, with nothing to install for your teammates.
-3. Click **Create invite link** and send it. Links work once and expire after 7 days.
+3. Click **Create invite link** and send it, or enter an address and click **Email invite** to have Strata send it. Links work once and expire after 7 days.
+
+To send invites by email, set up **Email** in the same window (presets for Gmail, Outlook and Resend, or any SMTP server), or set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` and `SMTP_FROM` in `.env`. Strata checks the connection before saving, and **Send test** confirms delivery.
 
 Everyone who joins has their own name, cursor and sign-in. Shared visitors always reach Strata's own server, never the development server, and every request is checked against their session. While you share from your laptop, the workspace is only reachable while it is on, and agents run on the AI accounts connected there.
 
@@ -189,6 +204,7 @@ Everything is optional. Copy `.env.example` to `.env` and fill in only what you 
 | `GITHUB_TOKEN` or `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | Pull requests, CI checks, merges, private repo import. A signed-in `gh` CLI also works. |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google Drive by link, on servers. Not needed with Google Drive for desktop. |
 | `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` / `MICROSOFT_TENANT_ID` | SharePoint / OneDrive by link, on servers. Not needed with the OneDrive app. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Sending invite emails. Can also be set in the app. |
 | `COMPOSIO_API_KEY` | Optional Composio bridge for other SaaS tools |
 | `STRATA_PUBLIC_URL` | The URL people open Strata at. Used for OAuth callbacks. |
 | `DATABASE_URL`, `STRATA_DATA_DIR`, `PORT`, `HOST` | Storage and network. Servers set `HOST=0.0.0.0`. |
@@ -224,7 +240,7 @@ Ask the owner to remove you in **Share and invite** and send a new invite. Owner
 Signing in with Google needs an OAuth app registered by whoever runs the server. The desktop apps already sync a folder on your computer, so Strata mirrors through that folder with no setup. On a server without the desktop apps, register an OAuth app and use the Drive link option.
 
 **Something looks broken. How do I start fresh?**
-`npm run seed -- --reset` restores the sample workspace.
+`npm run seed -- --reset` wipes the database and starts fresh.
 
 ## Architecture
 

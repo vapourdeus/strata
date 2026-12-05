@@ -19,17 +19,6 @@ const FALLBACK_PROMPT = `Export a Strata Migration Bundle as JSON for our curren
   "conventions": ["coding rules, test commands, pitfalls to avoid"]
 }`;
 
-const SAMPLE_BUNDLE = `{
-  "project_name": "Teenyverse",
-  "summary": "A deterministic multiplayer sandbox where small factions trade, scout and fight on a shared tick loop.",
-  "confirmed_decisions": [
-    { "title": "Deterministic tick loop", "rationale": "Replays and tests must match byte for byte" },
-    { "title": "Isolated Postgres per worktree in tests", "rationale": "Parallel agents never share state" }
-  ],
-  "open_questions": [{ "question": "Is a strike at 0 HP lethal or a stun", "owner": "Design" }],
-  "active_tasks": [{ "title": "Migrate off the deprecated model before Dec 11", "branch": "feat/model-migration", "status": "review" }],
-  "conventions": ["Run npm test before every push", "No floating point in simulation code"]
-}`;
 
 export const ImportProjectModal: React.FC<ImportProjectModalProps> = ({
   open,
@@ -94,7 +83,7 @@ export const ImportProjectModal: React.FC<ImportProjectModalProps> = ({
             <div className="text-[12px] text-muted">
               Step {step === 'repo' ? '1' : '2'} of 2
             </div>
-            <h2 className="text-[18px] font-semibold text-primary mt-0.5">Import existing project</h2>
+            <h2 className="text-[18px] font-medium text-primary mt-0.5">Import existing project</h2>
           </div>
           <button onClick={onClose} className="text-muted hover:text-primary cursor-pointer">
             <X className="w-4 h-4" strokeWidth={1.5} />
@@ -174,13 +163,6 @@ export const ImportProjectModal: React.FC<ImportProjectModalProps> = ({
                   <MessageSquare className="w-3.5 h-3.5" strokeWidth={1.5} />
                   <span>Paste exported context bundle here</span>
                 </label>
-                <button
-                  type="button"
-                  onClick={() => setBundleInput(SAMPLE_BUNDLE)}
-                  className="text-[11.5px] text-secondary hover:text-primary underline underline-offset-2 cursor-pointer"
-                >
-                  Use sample bundle
-                </button>
               </div>
               <textarea
                 value={bundleInput}

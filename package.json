@@ -16,7 +16,6 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "seed": "tsx server/db/seed-cli.ts",
-    "floorplans": "node scripts/build-floorplans.mjs",
     "reset-password": "tsx server/access/reset-password-cli.ts"
   },
   "dependencies": {
@@ -25,6 +24,7 @@
     "drizzle-orm": "^0.45.4",
     "hono": "^4.13.23",
     "lucide-react": "^0.511.0",
+    "nodemailer": "^10.6.3",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "tsx": "^4.23.15",
@@ -34,6 +34,7 @@
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.7",
     "@types/node": "^26.6.11",
+    "@types/nodemailer": "^8.0.2",
     "@types/react": "^19.1.4",
     "@types/react-dom": "^19.1.4",
     "@types/ws": "^8.18.2",

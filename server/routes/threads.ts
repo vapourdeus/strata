@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { RUNNERS } from '../../src/data/mockData';
+import { RUNNERS } from '../../src/lib/runners';
+import { LIMIT_RE } from '../runners/orchestrator';
 import type { AgentModelId, AgentThread, ChatMessage, ContextDoc, Project, TaskItem } from '../../src/types/strata';
 import { background, commit, type AppContext } from '../context';
 import { upsert } from '../db/store';
@@ -35,7 +36,6 @@ export function extractQuestion(text: string): { text: string; question?: ChatMe
   }
 }
 
-const QUOTA_RE = /usage limit|rate limit|quota|insufficient_quota|credit balance/i;
 
 /** Re-read the thread and patch one message, so concurrent streams never clobber each other. */
 async function patchMessage(ctx: AppContext, threadId: string, messageId: string, patch: Partial<ChatMessage>, threadPatch: Partial<AgentThread> = {}) {
@@ -89,7 +89,7 @@ export function streamReply(ctx: AppContext, opts: { threadId: string; messageId
     await pending;
     const { text: body, question } = extractQuestion(res.text || text);
     const files = opts.mode === 'task' && thread.worktreePath ? await changedFiles(thread.worktreePath) : [];
-    const quotaHit = !!res.error && QUOTA_RE.test(res.error);
+    const quotaHit = !!res.error && LIMIT_RE.test(res.error);
     const patch: Partial<ChatMessage> = {
       text: body || 'Done.',
       streaming: false,
@@ -322,7 +322,7 @@ export function threadRoutes(ctx: AppContext) {
             runnerId: next,
             handoffNote: task.handoffNote
               ? { ...task.handoffNote, switchedTo: next }
-              : { fromRunner: prev, quotaRemaining: RUNNERS[prev].quotaRemaining, summary: `Handed off from ${(await ctx.runners.runner(prev)).name} to ${(await ctx.runners.runner(next)).name}.`, switchedTo: next },
+              : { fromRunner: prev, summary: `Handed off from ${(await ctx.runners.runner(prev)).name} to ${(await ctx.runners.runner(next)).name}.`, switchedTo: next },
           })
         );
       }

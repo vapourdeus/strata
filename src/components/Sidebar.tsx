@@ -47,6 +47,9 @@ interface SidebarProps {
   onOpenShare: () => void;
   accessMode: 'local' | 'team' | 'public';
   onSignOut?: () => void;
+  /** Narrow screens: the sidebar is a drawer. */
+  mobileOpen: boolean;
+  onCloseMobile: () => void;
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
 }
@@ -68,6 +71,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenShare,
   accessMode,
   onSignOut,
+  mobileOpen,
+  onCloseMobile,
   theme,
   onToggleTheme,
 }) => {
@@ -126,7 +131,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   ];
 
   return (
-    <aside className="w-[240px] shrink-0 bg-sidebar border-r border-hairline flex flex-col select-none h-full">
+    <>
+    {mobileOpen && <div className="fixed inset-0 z-40 bg-black/50 lg:hidden" onClick={onCloseMobile} aria-hidden="true" />}
+    <aside
+      className={`w-[240px] shrink-0 bg-sidebar border-r border-hairline flex flex-col select-none h-full fixed inset-y-0 left-0 z-50 transition-transform lg:static lg:translate-x-0 ${
+        mobileOpen ? 'translate-x-0' : '-translate-x-full'
+      }`}
+    >
       {/* Brand row */}
       <div className="p-4 pb-3 relative">
         <div className="flex items-center justify-between mb-3">
@@ -152,7 +163,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 />
               </svg>
             </div>
-            <span className="text-[14px] font-semibold text-primary">Strata</span>
+            <span className="text-[14px] font-medium text-primary">Strata</span>
           </div>
 
           <button
@@ -185,6 +196,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onClick={() => {
                   onSelectProject(p.id);
                   setProjectMenuOpen(false);
+                  onCloseMobile();
                 }}
                 className="w-full h-8 px-2.5 rounded-[6px] hover-surface flex items-center justify-between text-left cursor-pointer"
               >
@@ -201,7 +213,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               className="w-full h-8 px-2.5 rounded-[6px] hover-surface flex items-center gap-2 text-left text-[13px] text-secondary hover:text-primary cursor-pointer"
             >
               <Plus className="w-4 h-4" strokeWidth={1.5} />
-              <span>New project canvas</span>
+              <span>New project</span>
             </button>
             <button
               onClick={() => {
@@ -226,7 +238,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               key={item.id}
               data-guide={`nav-${item.id}`}
-              onClick={() => onSelectModule(item.id)}
+              onClick={() => {
+                onSelectModule(item.id);
+                onCloseMobile();
+              }}
               className={`w-full h-[34px] px-2.5 rounded-[8px] flex items-center justify-between text-[13px] transition-colors cursor-pointer ${
                 active ? 'bg-selected text-primary font-medium' : 'text-secondary hover:text-primary hover-surface'
               }`}
@@ -255,7 +270,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             <span className="flex items-center gap-2">
               <Compass className="w-4 h-4 text-muted" strokeWidth={1.5} />
-              <span>Setup guide</span>
+              <span>AI accounts and setup</span>
             </span>
           </button>
           <button
@@ -315,6 +330,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onClick={() => {
                   onSwitchUser?.(m.id);
                   setUserMenuOpen(false);
+                  onCloseMobile();
                 }}
                 className="w-full h-8 px-2.5 rounded-[6px] hover-surface flex items-center justify-between text-left cursor-pointer"
               >
@@ -329,6 +345,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onClick={() => {
                 onOpenShare();
                 setUserMenuOpen(false);
+                onCloseMobile();
               }}
               className="w-full h-8 px-2.5 rounded-[6px] hover-surface flex items-center gap-2 text-left text-[13px] text-primary cursor-pointer"
             >
@@ -339,6 +356,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <button
                 onClick={() => {
                   setUserMenuOpen(false);
+                  onCloseMobile();
                   onSignOut();
                 }}
                 className="w-full h-8 px-2.5 rounded-[6px] hover-surface flex items-center gap-2 text-left text-[13px] text-primary cursor-pointer"
@@ -351,5 +369,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
     </aside>
+    </>
   );
 };

@@ -26,7 +26,6 @@ export interface AgentRunner {
   id: AgentModelId;
   name: string;
   provider: string;
-  quotaRemaining: number;
 }
 
 export interface CanvasComment {
@@ -56,7 +55,7 @@ export interface CanvasNode {
   kind: CanvasNodeKind;
   authorId: MemberId | 'agent';
   generatedByModel?: AgentModelId;
-  wireframeVariant?: 'faction-map' | 'arena-feed' | 'trade-board' | 'custom';
+  wireframeVariant?: 'custom';
   fileMeta?: {
     filename: string;
     format: GeneratedFileFormat;
@@ -277,7 +276,6 @@ export interface TaskItem {
   };
   handoffNote?: {
     fromRunner: AgentModelId;
-    quotaRemaining: number;
     summary: string;
     switchedTo?: AgentModelId;
   };
@@ -325,6 +323,10 @@ export interface AgentRunnerStatus extends AgentRunner {
   available: boolean;
   /** The specific model this runner uses, chosen per provider in the model picker. */
   model?: string;
+  /** Connected accounts that can run this model right now. */
+  accounts: number;
+  /** Every connected account for this provider has hit a usage limit. */
+  limited: boolean;
   backend: 'claude-cli' | 'codex-cli' | 'gemini-cli' | 'anthropic-api' | 'openai-api' | 'gemini-api' | 'local';
 }
 
@@ -382,6 +384,27 @@ export interface ProviderStatus {
   detail: string;
   /** Google Drive for desktop or OneDrive folder found on this computer (no OAuth app needed). */
   syncFolder?: string;
+  /** Claude, Codex and Gemini can each have several accounts. */
+  accounts?: AiAccountView[];
+}
+
+export interface AiAccountView {
+  id: string;
+  label: string;
+  /** `token` is a Claude subscription token from `claude setup-token`. */
+  method: 'cli' | 'api-key' | 'token';
+  /** Shared with the whole workspace, rather than one person's own account. */
+  shared: boolean;
+  /** The viewer may remove it: their own account, or a shared one if they own the workspace. */
+  canRemove: boolean;
+  /** Codex browser sign-in in progress: open this link and enter the code. */
+  device?: { url: string; code: string; expiresAt: number };
+  /** For CLI accounts: the command that signs this account in. */
+  signInCommand?: string;
+  signedIn: boolean;
+  /** Epoch ms until which this account is skipped after a usage limit. */
+  limitedUntil?: number;
+  keyHint?: string;
 }
 
 export interface ClarifyQuestion {

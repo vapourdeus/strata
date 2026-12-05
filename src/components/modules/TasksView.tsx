@@ -466,7 +466,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                   <span>·</span>
                   <span>{activeTask.milestone}</span>
                 </div>
-                <h2 className="text-[18px] font-semibold text-primary leading-snug">{activeTask.title}</h2>
+                <h2 className="text-[18px] font-medium text-primary leading-snug">{activeTask.title}</h2>
               </div>
               <button onClick={() => setOpenId(null)} className="text-muted hover:text-primary cursor-pointer">
                 <X className="w-4 h-4" strokeWidth={1.5} />
@@ -543,7 +543,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                   <div className="text-[13px] font-medium text-primary">
                     {activeTask.handoffNote.switchedTo
                       ? `Handed over to ${runners[activeTask.handoffNote.switchedTo]?.name}`
-                      : `Claude Opus at ${activeTask.handoffNote.quotaRemaining}% usage`}
+                      : `${runners[activeTask.handoffNote.fromRunner]?.name ?? 'The agent'} hit its usage limit`}
                   </div>
                   <div className="text-[12px] text-muted">{activeTask.handoffNote.summary}</div>
                 </div>

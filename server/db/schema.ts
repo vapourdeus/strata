@@ -269,6 +269,23 @@ export const providerCredentials = sqliteTable('provider_credentials', {
   updatedAt: text('updated_at').notNull(),
 });
 
+/**
+ * Several Claude, Codex or Gemini accounts. CLI accounts each sign in inside their own config
+ * folder. `memberId` is the person the account belongs to; null means shared with everyone.
+ */
+export const aiAccounts = sqliteTable('ai_accounts', {
+  id: text('id').primaryKey(),
+  provider: text('provider').notNull(),
+  memberId: text('member_id'),
+  label: text('label').notNull(),
+  method: text('method').notNull(),
+  configDir: text('config_dir'),
+  apiKey: text('api_key'),
+  limitedUntil: integer('limited_until'),
+  createdAt: text('created_at').notNull(),
+  sortOrder: integer('sort_order').notNull().default(0),
+});
+
 export const settings = sqliteTable('settings', {
   key: text('key').primaryKey(),
   value: json<unknown>('value'),

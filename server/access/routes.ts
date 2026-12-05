@@ -2,6 +2,8 @@ import type { IncomingMessage } from 'node:http';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { AccessError, SESSION_COOKIE, type AccessService, type UserView } from './service';
+import { inviteMail, mailSettings, sendMail, type MailContext } from '../integrations/mail';
+import { actingMember, type Actor } from './acting';
 import { shareInstallHints, type ShareService } from './share';
 
 const LOOPBACK_ADDRS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
@@ -56,13 +58,21 @@ export function accessGuard(access: AccessService): MiddlewareHandler {
     const res = await authorize(access, { peer: peerOf(c), host: hostOf(c), cookie: c.req.header('cookie') });
     if (!res.ok) return c.json({ error: res.error, code: res.code }, res.status);
     c.set('who' as never, res.who as never);
-    return next();
+    const actor = actorOf(res.who);
+    return actor ? actingMember.run(actor, () => next()) : next();
   };
+}
+
+/** Signed-in people act as themselves; in Just me mode the person at this computer is the owner. */
+function actorOf(w: Who): Actor | undefined {
+  if (w.user) return { id: w.user.memberId, isOwner: w.user.role === 'owner' };
+  if (w.mode === 'local' && w.local) return { id: 'local', isOwner: true };
+  return undefined;
 }
 
 const who = (c: Context) => c.get('who' as never) as Who;
 
-function requireOwner(c: Context): UserView | null {
+export function requireOwner(c: Context): UserView | null {
   const w = who(c);
   if (w.user?.role === 'owner') return w.user;
   // In Just me mode the person at this computer manages the workspace.
@@ -77,7 +87,7 @@ async function signIn(c: Context, access: AccessService, user: UserView) {
   setCookie(c, SESSION_COOKIE, token, { httpOnly: true, sameSite: 'Lax', path: '/', maxAge, secure: secureRequest(c) });
 }
 
-export function accessRoutes(access: AccessService, share: ShareService, onModeChange: (mode: string) => Promise<void> = async () => undefined) {
+export function accessRoutes(access: AccessService, share: ShareService, onModeChange: (mode: string) => Promise<void> = async () => undefined, mail?: MailContext) {
   const app = new Hono();
 
   app.onError((err, c) => {
@@ -149,9 +159,26 @@ export function accessRoutes(access: AccessService, share: ShareService, onModeC
   app.post('/invites', async (c) => {
     const owner = requireOwner(c);
     if (!owner || owner.id === 'local') return c.json({ error: 'Only the owner can invite people' }, 403);
-    const { role } = (await c.req.json().catch(() => ({}))) as { role?: 'member' | 'owner' };
+    const { role, email, base } = (await c.req.json().catch(() => ({}))) as { role?: 'member' | 'owner'; email?: string; base?: string };
+    // With an email address the server sends the link itself. `base` is the address the owner
+    // picked in Share (Wi-Fi, Tailscale or a tunnel), since only the browser knows which one.
+    if (email !== undefined) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200) return c.json({ error: 'Enter a valid email address' }, 400);
+      if (!/^https?:\/\/[^\s/]+\/?$/.test(base ?? '')) return c.json({ error: 'Choose the address people should open' }, 400);
+      if (!mail || !(await mailSettings(mail))) return c.json({ error: 'Set up email first' }, 409);
+    }
     const invite = await access.createInvite(owner.id, role ?? 'member');
-    return c.json({ ...invite, invites: await access.listInvites() });
+    let sent = false;
+    let sendError: string | undefined;
+    if (email && mail) {
+      try {
+        await sendMail(mail, inviteMail(email, owner.name, `${base!.replace(/\/$/, '')}/invite/${invite.token}`));
+        sent = true;
+      } catch (e) {
+        sendError = (e as Error).message;
+      }
+    }
+    return c.json({ ...invite, sent, sendError, invites: await access.listInvites() });
   });
 
   app.delete('/invites/:id', async (c) => {

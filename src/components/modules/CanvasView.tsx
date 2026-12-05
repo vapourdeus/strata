@@ -1,5 +1,5 @@
 import { ModelMenu } from '../ModelMenu';
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Plus,
   ThumbsUp,
@@ -8,7 +8,7 @@ import {
   Mic,
   ArrowUp,
   X,
-  RotateCcw,
+  Trash2,
   Eraser,
   Check,
   ChevronDown,
@@ -60,7 +60,7 @@ interface CanvasViewProps {
   onSaveCardToFiles: (node: CanvasNode) => void;
   onSendRoomMessage: (text: string, askModel?: AgentModelId, generateKind?: CanvasNodeKind) => void;
   onClearCanvas: () => void;
-  onRestoreSampleCanvas: () => void;
+  onDeleteNode: (nodeId: string) => void;
   finalize: FinalizeApi;
   cursors?: { clientId: string; name: string; x: number; y: number }[];
   onCursorMove?: (x: number, y: number) => void;
@@ -93,76 +93,7 @@ const GeneratingPreview: React.FC<{ label: string }> = ({ label }) => (
   </div>
 );
 
-const WireframePreview: React.FC<{ variant?: CanvasNode['wireframeVariant']; title: string }> = ({
-  variant,
-  title,
-}) => {
-  if (variant === 'faction-map') {
-    return (
-      <div className="rounded-[8px] bg-canvas border border-hairline p-2.5 space-y-2 select-none">
-        <div className="flex items-center justify-between text-[10px] font-mono text-muted">
-          <span>map / ashen-reach</span>
-          <span>3 factions</span>
-        </div>
-        <div className="grid grid-cols-12 gap-2 h-[84px]">
-          <div className="col-span-8 rounded-[6px] bg-surface border border-hairline relative overflow-hidden p-2">
-            <svg viewBox="0 0 180 76" className="w-full h-full">
-              <path
-                d="M 24 52 Q 70 18 118 38 T 162 24"
-                fill="none"
-                stroke="var(--border-strong)"
-                strokeWidth="1.2"
-                strokeDasharray="3 3"
-              />
-              <circle cx="28" cy="52" r="5" fill="var(--accent)" />
-              <circle cx="96" cy="30" r="4" fill="var(--text-secondary)" />
-              <circle cx="152" cy="28" r="4" fill="var(--text-muted)" />
-              <text x="16" y="68" fill="var(--text-muted)" fontSize="8" fontFamily="var(--font-mono)">
-                Salt Guild
-              </text>
-              <text x="82" y="18" fill="var(--text-muted)" fontSize="8" fontFamily="var(--font-mono)">
-                Iron Ward
-              </text>
-            </svg>
-          </div>
-          <div className="col-span-4 rounded-[6px] bg-surface border border-hairline p-1.5 space-y-1.5">
-            <div className="h-2 w-10 rounded bg-subtle" />
-            <div className="h-1.5 w-full rounded bg-subtle/70" />
-            <div className="h-1.5 w-4/5 rounded bg-subtle/70" />
-            <div className="h-1.5 w-3/4 rounded bg-subtle/70" />
-            <div className="h-1.5 w-full rounded bg-subtle/50" />
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (variant === 'arena-feed') {
-    return (
-      <div className="rounded-[8px] bg-canvas border border-hairline p-2.5 space-y-2 select-none">
-        <div className="flex items-center justify-between text-[10px] font-mono text-muted">
-          <span>feed / filter: scout-04</span>
-          <span>tick 1420</span>
-        </div>
-        <div className="space-y-1.5">
-          {[
-            ['1418', 'Scout-04 traded 2 salt for cloak'],
-            ['1419', 'Entered North Arena with Ally-09'],
-            ['1420', 'Stunned at 1 HP (2 ticks left)'],
-          ].map(([tick, line]) => (
-            <div
-              key={tick}
-              className="flex items-center gap-2 px-2 py-1 rounded-[5px] bg-surface border border-hairline text-[10px]"
-            >
-              <span className="font-mono text-muted">{tick}</span>
-              <span className="text-secondary truncate">{line}</span>
-            </div>
-          ))}
-        </div>
-      </div>
-    );
-  }
-
+const WireframePreview: React.FC<{ title: string }> = ({ title }) => {
   return (
     <div className="rounded-[8px] bg-canvas border border-hairline p-2.5 space-y-2 select-none">
       <div className="flex items-center justify-between text-[10px] font-mono text-muted">
@@ -272,14 +203,15 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
   onSaveCardToFiles,
   onSendRoomMessage,
   onClearCanvas,
-  onRestoreSampleCanvas,
+  onDeleteNode,
   finalize,
   cursors = [],
   onCursorMove,
 }) => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [linkingFromId, setLinkingFromId] = useState<string | null>(null);
-  const [roomOpen, setRoomOpen] = useState(true);
+  // Room chat starts closed on narrow screens, where it covers the canvas.
+  const [roomOpen, setRoomOpen] = useState(() => window.matchMedia('(min-width: 1024px)').matches);
   const [roomInput, setRoomInput] = useState('');
   const [boardMenuOpen, setBoardMenuOpen] = useState(false);
   const [newBoardOpen, setNewBoardOpen] = useState(false);
@@ -292,6 +224,61 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
   const [genModel, setGenModel] = useState<AgentModelId>('claude-opus');
   const [listening, setListening] = useState(false);
 
+  const recognitionRef = useRef<{ stop: () => void } | null>(null);
+  type SpeechCtor = new () => {
+    lang: string;
+    interimResults: boolean;
+    onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
+    onend: () => void;
+    start: () => void;
+    stop: () => void;
+  };
+  const SpeechRecognition = (window as unknown as { SpeechRecognition?: SpeechCtor; webkitSpeechRecognition?: SpeechCtor }).SpeechRecognition
+    ?? (window as unknown as { webkitSpeechRecognition?: SpeechCtor }).webkitSpeechRecognition;
+  const speechSupported = !!SpeechRecognition;
+  const toggleListening = () => {
+    if (listening) {
+      recognitionRef.current?.stop();
+      return;
+    }
+    if (!SpeechRecognition) return;
+    const rec = new SpeechRecognition();
+    rec.lang = navigator.language;
+    rec.interimResults = false;
+    rec.onresult = (e) => {
+      const text = Array.from(e.results).map((r) => r[0].transcript).join(' ').trim();
+      if (text) setPrompt((p) => (p ? `${p} ${text}` : text));
+    };
+    rec.onend = () => setListening(false);
+    recognitionRef.current = rec;
+    setListening(true);
+    rec.start();
+  };
+
+  // People on this board right now: you plus everyone whose cursor is here.
+  const onBoard = [currentUser.name, ...cursors.map((c) => c.name).filter((n) => n && n !== currentUser.name)];
+
+  const deleteNode = (node: CanvasNode) => {
+    if (!window.confirm(`Delete "${node.title}"?`)) return;
+    onDeleteNode(node.id);
+    setSelectedId(null);
+  };
+
+  // Delete or Backspace removes the selected card, unless you are typing somewhere.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+      if ((e.target as HTMLElement).closest('input, textarea, select, [contenteditable]')) return;
+      const node = nodes.find((n) => n.id === selectedId);
+      if (node) {
+        e.preventDefault();
+        deleteNode(node);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
   // Node feedback comment & manual add modal
   const [commentText, setCommentText] = useState('');
   const [addingCard, setAddingCard] = useState(false);
@@ -302,9 +289,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
   const [finalizeOpen, setFinalizeOpen] = useState(false);
   const [finalizeStep, setFinalizeStep] = useState<'clarify' | 'brief' | 'milestones'>('clarify');
   const [frontierModel, setFrontierModel] = useState<AgentModelId>('claude-opus');
-  const [projectNameInput, setProjectNameInput] = useState(
-    project.name
-  );
+  const [projectNameInput, setProjectNameInput] = useState(project.name);
   const [questions, setQuestions] = useState<ClarifyQuestion[]>([]);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [brief, setBrief] = useState<FinalizeBrief | null>(null);
@@ -487,7 +472,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
   ];
 
   return (
-    <div className="h-full w-full flex overflow-hidden">
+    <div className="h-full w-full flex overflow-hidden relative">
       {/* Main spatial dot-grid canvas (Obsidian-style pan & zoom) */}
       <div
         ref={surfaceRef}
@@ -552,18 +537,18 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
             {/* Live synced presence */}
             <div className="h-9 px-3 rounded-[8px] bg-surface border border-hairline flex items-center gap-2">
               <div className="flex -space-x-1.5">
-                {Object.values(members).map((m) => (
+                {onBoard.map((name, i) => (
                   <div
-                    key={m.id}
-                    title={`${m.name} synced live`}
+                    key={`${name}-${i}`}
+                    title={`${name} is on this canvas`}
                     className="w-6 h-6 rounded-full bg-subtle border border-hairline flex items-center justify-center text-[10px] font-medium text-secondary"
                   >
-                    {m.initials}
+                    {name.slice(0, 2).toUpperCase()}
                   </div>
                 ))}
               </div>
               <span className="w-1.5 h-1.5 rounded-full bg-accent ml-0.5" />
-              <span className="text-[12px] text-secondary">Live sync</span>
+              <span className="text-[12px] text-secondary hidden sm:inline">{onBoard.length > 1 ? `${onBoard.length} here` : 'Live sync'}</span>
             </div>
 
             <button
@@ -575,21 +560,15 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
               <span>Add note</span>
             </button>
 
-            {nodes.length > 0 ? (
+            {nodes.length > 0 && (
               <button
-                onClick={onClearCanvas}
+                onClick={() => {
+                  if (window.confirm(`Remove all ${nodes.length} cards from this canvas?`)) onClearCanvas();
+                }}
                 className="h-9 px-3 rounded-[8px] bg-surface border border-hairline hover:border-strong flex items-center gap-1.5 text-[12px] text-muted hover:text-primary transition-colors cursor-pointer"
               >
                 <Eraser className="w-3.5 h-3.5" strokeWidth={1.5} />
-                <span>Blank</span>
-              </button>
-            ) : (
-              <button
-                onClick={onRestoreSampleCanvas}
-                className="h-9 px-3 rounded-[8px] bg-surface border border-hairline hover:border-strong flex items-center gap-1.5 text-[12px] text-secondary hover:text-primary transition-colors cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.5} />
-                <span>Load example</span>
+                <span>Clear</span>
               </button>
             )}
 
@@ -614,7 +593,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
               }`}
             >
               <PanelRight className="w-4 h-4 shrink-0" strokeWidth={1.5} />
-              <span>Room chat</span>
+              <span className="hidden sm:inline">Room chat</span>
               <span className="font-mono tabular-nums text-muted">{roomMessages.length}</span>
             </button>
 
@@ -723,7 +702,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
                 (node.assetUrl ? (
                   <AssetFrame url={node.assetUrl} title={node.title} />
                 ) : (
-                  <WireframePreview variant={node.wireframeVariant} title={node.title} />
+                  <WireframePreview title={node.title} />
                 ))}
 
               {node.status !== 'generating' && node.kind === 'visual' &&
@@ -833,16 +812,26 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
           <div
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
-            className="absolute top-16 right-5 w-[280px] rounded-[12px] bg-elevated border border-strong p-4 z-20 space-y-3"
+            className="absolute top-16 right-3 left-3 sm:left-auto sm:right-5 sm:w-[280px] rounded-[12px] bg-elevated border border-strong p-4 z-20 space-y-3"
           >
             <div className="flex items-start justify-between gap-2">
-              <div>
+              <div className="min-w-0">
                 <div className="text-[13.5px] font-medium text-primary">{selectedNode.title}</div>
                 <div className="text-[11.5px] text-muted mt-0.5">{selectedNode.milestone}</div>
               </div>
-              <button onClick={() => setSelectedId(null)} className="text-muted hover:text-primary cursor-pointer">
-                <X className="w-4 h-4" strokeWidth={1.5} />
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  onClick={() => deleteNode(selectedNode)}
+                  title="Delete card (Delete key)"
+                  aria-label="Delete card"
+                  className="w-7 h-7 rounded-[6px] flex items-center justify-center text-muted hover:text-primary hover-surface cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" strokeWidth={1.5} />
+                </button>
+                <button onClick={() => setSelectedId(null)} aria-label="Close" className="w-7 h-7 rounded-[6px] flex items-center justify-center text-muted hover:text-primary hover-surface cursor-pointer">
+                  <X className="w-4 h-4" strokeWidth={1.5} />
+                </button>
+              </div>
             </div>
 
             <p className="text-[12.5px] text-secondary leading-relaxed">{selectedNode.note}</p>
@@ -892,14 +881,11 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
             className="rounded-[14px] bg-elevated border border-strong p-2.5 space-y-2"
           >
             <div className="flex items-center gap-2">
+              {speechSupported && (
               <button
                 type="button"
-                onClick={() => {
-                  setListening((v) => !v);
-                  if (!listening && !prompt) {
-                    setPrompt('Generate a PDF rules summary for the artifact auction house');
-                  }
-                }}
+                onClick={toggleListening}
+                aria-pressed={listening}
                 title="Voice input"
                 className={`w-8 h-8 rounded-[8px] flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
                   listening ? 'bg-accent text-white' : 'text-muted hover:text-primary hover-surface'
@@ -907,6 +893,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
               >
                 <Mic className="w-4 h-4" strokeWidth={1.5} />
               </button>
+              )}
 
               <input
                 value={prompt}
@@ -972,10 +959,13 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
 
       {/* Shared Canvas Group Chat Sidebar */}
       {roomOpen && (
-        <aside className="w-[312px] shrink-0 border-l border-hairline bg-surface/50 flex flex-col">
-          <div className="h-11 px-4 border-b border-hairline flex items-center justify-between shrink-0">
+        <aside className="w-full max-w-[360px] lg:w-[312px] shrink-0 border-l border-hairline bg-canvas lg:bg-surface/50 flex flex-col absolute inset-y-0 right-0 z-30 lg:static">
+          <div className="h-11 px-4 border-b border-hairline flex items-center justify-between gap-2 shrink-0">
             <span className="text-[13px] font-medium text-primary">Room chat</span>
-            <span className="text-[11.5px] text-muted">Team + {runners[genModel]?.name}</span>
+            <span className="text-[11.5px] text-muted truncate flex-1 text-right">Team + {runners[genModel]?.name}</span>
+            <button onClick={() => setRoomOpen(false)} aria-label="Close room chat" className="lg:hidden text-muted hover:text-primary cursor-pointer">
+              <X className="w-4 h-4" strokeWidth={1.5} />
+            </button>
           </div>
 
           <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
@@ -1050,7 +1040,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
               autoFocus
               value={newBoardName}
               onChange={(e) => setNewBoardName(e.target.value)}
-              placeholder="e.g. Guild diplomacy & trade routes"
+              placeholder="e.g. Billing and plans"
               className="w-full h-9 px-3 rounded-[8px] bg-canvas border border-hairline text-[13px] text-primary outline-none focus:border-strong"
             />
             <div className="flex justify-end gap-2">
@@ -1139,7 +1129,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
                       : `Synthesizing ${nodes.length} canvas cards and ${roomMessages.length} messages`}
                   </span>
                 </div>
-                <h2 className="text-[18px] font-semibold text-primary">
+                <h2 className="text-[18px] font-medium text-primary">
                   {finalizeStep === 'clarify' && 'Clarify open details'}
                   {finalizeStep === 'brief' && (isFeatureExpansion ? 'Review feature delta brief' : 'Review project brief')}
                   {finalizeStep === 'milestones' && 'Milestones for Tasks'}

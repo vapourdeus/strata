@@ -45,7 +45,7 @@ export const ConnectorsModal: React.FC<ConnectorsModalProps> = ({
       >
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h2 className="text-[17px] font-semibold text-primary">Connectors</h2>
+            <h2 className="text-[17px] font-medium text-primary">Connectors</h2>
             <p className="text-[13px] text-secondary mt-1">
               Native built-in adapters for GitHub, Google Drive and SharePoint, open MCP servers for anything else, plus an optional Composio bridge.
             </p>

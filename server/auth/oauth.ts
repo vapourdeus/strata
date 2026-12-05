@@ -1,14 +1,16 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { Hono } from 'hono';
-import type { ProviderKey, ProviderStatus } from '../../src/types/strata';
+import type { AiAccountView, ProviderKey, ProviderStatus } from '../../src/types/strata';
 import type { Config } from '../config';
-import { providerCredentials } from '../db/schema';
+import { aiAccounts, providerCredentials } from '../db/schema';
 import type { Store } from '../db/store';
-import { run } from '../util';
+import { run, uid } from '../util';
+import { actingMember } from '../access/acting';
 
 type FetchFn = typeof fetch;
 
@@ -58,11 +60,41 @@ export const OAUTH_PROVIDERS: Record<OAuthProvider['key'], OAuthProvider> = {
   },
 };
 
-const AI_PROVIDERS: Record<'claude' | 'codex' | 'gemini', { name: string; cli: string; keyEnv: string; credFile: string }> = {
-  claude: { name: 'Claude', cli: 'claude', keyEnv: 'ANTHROPIC_API_KEY', credFile: '.claude' },
-  codex: { name: 'ChatGPT / Codex', cli: 'codex', keyEnv: 'OPENAI_API_KEY', credFile: '.codex' },
+export type AiProvider = 'claude' | 'codex' | 'gemini';
+export type AiAccount = typeof aiAccounts.$inferSelect;
+
+/**
+ * `dirEnv` points a CLI at its own sign-in folder, which is how one machine holds several
+ * accounts. `dirSignedIn` is the file that CLI writes there after a successful login.
+ * The Gemini CLI has no such setting, so extra Gemini accounts are API keys.
+ */
+export const AI_PROVIDERS: Record<AiProvider, { name: string; cli: string; keyEnv: string; credFile: string; dirEnv?: string; dirSignedIn?: string; loginArgs?: string; tokenEnv?: string }> = {
+  claude: { name: 'Claude', cli: 'claude', keyEnv: 'ANTHROPIC_API_KEY', credFile: '.claude', dirEnv: 'CLAUDE_CONFIG_DIR', dirSignedIn: '.credentials.json', tokenEnv: 'CLAUDE_CODE_OAUTH_TOKEN' },
+  codex: { name: 'ChatGPT / Codex', cli: 'codex', keyEnv: 'OPENAI_API_KEY', credFile: '.codex', dirEnv: 'CODEX_HOME', dirSignedIn: 'auth.json', loginArgs: 'login' },
   gemini: { name: 'Gemini', cli: 'gemini', keyEnv: 'GEMINI_API_KEY', credFile: '.gemini' },
 };
+export const isAiProvider = (k: string): k is AiProvider => k in AI_PROVIDERS;
+
+/** What a running `codex login --device-auth` looks like to us. Tests swap in a fake. */
+export interface LoginProcess {
+  stdout: NodeJS.ReadableStream;
+  stderr: NodeJS.ReadableStream;
+  on(event: 'exit', fn: (code: number | null) => void): unknown;
+  kill(): unknown;
+}
+let spawnDeviceLogin = (env: Record<string, string>): LoginProcess =>
+  spawn('codex', ['login', '--device-auth'], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+export function setDeviceLoginSpawner(fn: typeof spawnDeviceLogin) {
+  spawnDeviceLogin = fn;
+}
+
+/** Pull the sign-in link and one-time code out of the CLI's coloured output. */
+export function parseDeviceLogin(text: string): { url: string; code: string } | null {
+  const plain = text.replace(/\x1b\[[0-9;]*m/g, '');
+  const url = plain.match(/https:\/\/\S+/)?.[0];
+  const code = plain.match(/\b[A-Z0-9]{4}-[A-Z0-9]{4,6}\b/)?.[0];
+  return url && code ? { url, code } : null;
+}
 
 export interface CredentialRow {
   provider: string;
@@ -131,33 +163,151 @@ export class AuthService {
     return !!(this.config.env[p.clientIdEnv] && this.config.env[p.clientSecretEnv]);
   }
 
-  /** API key for an AI provider: stored key first, then environment. */
-  async apiKey(provider: 'claude' | 'codex' | 'gemini'): Promise<string | undefined> {
-    const cred = await this.credential(provider);
-    if (cred?.method === 'api-key' && cred.accessToken) return cred.accessToken;
-    return this.config.env[AI_PROVIDERS[provider].keyEnv] || undefined;
+  /** API key for an AI provider: the acting member's own key first, then shared ones, then environment. */
+  async apiKey(provider: AiProvider): Promise<string | undefined> {
+    const now = Date.now();
+    const acct = (await this.usableAccounts(provider)).find((a) => a.method === 'api-key' && a.apiKey && !(a.limitedUntil && a.limitedUntil > now));
+    return acct?.apiKey ?? (this.config.env[AI_PROVIDERS[provider].keyEnv] || undefined);
+  }
+
+  /** Every account for a provider, everyone's. Use usableAccounts() for what a person may run on. */
+  aiAccounts(provider: AiProvider): Promise<AiAccount[]> {
+    return this.store.db.select().from(aiAccounts).where(eq(aiAccounts.provider, provider)).orderBy(aiAccounts.sortOrder);
+  }
+
+  async aiAccount(id: string): Promise<AiAccount | undefined> {
+    const [row] = await this.store.db.select().from(aiAccounts).where(eq(aiAccounts.id, id));
+    return row;
+  }
+
+  /** The member's own accounts first, then shared ones. Nobody runs on a teammate's account. */
+  async usableAccounts(provider: AiProvider, memberId = actingMember.getStore()?.id): Promise<AiAccount[]> {
+    const all = await this.aiAccounts(provider);
+    return [...all.filter((a) => memberId && a.memberId === memberId), ...all.filter((a) => !a.memberId)];
+  }
+
+  /**
+   * Add an account for `memberId`, or a shared one when it is null. Only the first shared CLI
+   * account uses the CLI's normal sign-in on this server; every other CLI or token account gets
+   * its own folder under the data dir, so histories and logins never mix.
+   */
+  async addAiAccount(provider: AiProvider, method: 'cli' | 'api-key' | 'token', opts: { secret?: string; memberId?: string | null; label?: string } = {}): Promise<AiAccount> {
+    const meta = AI_PROVIDERS[provider];
+    const existing = await this.aiAccounts(provider);
+    const memberId = opts.memberId ?? null;
+    const id = uid('acct');
+    let configDir: string | null = null;
+    const usesServerLogin = method === 'cli' && !memberId && !existing.some((a) => a.method === 'cli' && !a.configDir);
+    if (method !== 'api-key' && !usesServerLogin) {
+      if (!meta.dirEnv) throw Object.assign(new Error(`The ${meta.cli} CLI supports one account per machine. Add an API key for more.`), { status: 400 });
+      configDir = path.resolve(this.config.dataDir, 'ai-accounts', id);
+      fs.mkdirSync(configDir, { recursive: true });
+    }
+    const n = existing.filter((a) => a.method === method && a.memberId === memberId).length + 1;
+    const label =
+      opts.label ??
+      (method === 'api-key' ? `API key ${n}` : method === 'token' ? `${meta.name} subscription ${n}` : configDir ? `${meta.cli} account ${n}` : `${meta.cli} on this server`);
+    const sortOrder = Math.max(-1, ...existing.map((a) => a.sortOrder)) + 1;
+    const row: AiAccount = { id, provider, memberId, label, method, configDir, apiKey: opts.secret ?? null, limitedUntil: null, createdAt: new Date().toISOString(), sortOrder };
+    await this.store.db.insert(aiAccounts).values(row);
+    return row;
+  }
+
+  /** Codex browser sign-ins in progress, by account id. */
+  private deviceLogins = new Map<string, { url: string; code: string; expiresAt: number; proc: LoginProcess }>();
+
+  /**
+   * Start `codex login --device-auth` in a fresh folder for this account. Resolves with the link
+   * and one-time code the person opens in their own browser; the CLI then finishes in the background.
+   */
+  async startDeviceLogin(memberId: string | null): Promise<{ account: AiAccount; url: string; code: string }> {
+    const account = await this.addAiAccount('codex', 'cli', { memberId, label: 'ChatGPT sign-in' });
+    const proc = spawnDeviceLogin({ CODEX_HOME: account.configDir! });
+    const kill = setTimeout(() => proc.kill(), 16 * 60_000);
+    proc.on('exit', () => {
+      clearTimeout(kill);
+      this.deviceLogins.delete(account.id);
+    });
+    try {
+      const found = await new Promise<{ url: string; code: string }>((resolve, reject) => {
+        let text = '';
+        const onData = (chunk: Buffer | string) => {
+          text += chunk.toString();
+          const hit = parseDeviceLogin(text);
+          if (hit) resolve(hit);
+        };
+        proc.stdout.on('data', onData);
+        proc.stderr.on('data', onData);
+        proc.on('exit', () => reject(new Error(text.replace(/\x1b\[[0-9;]*m/g, '').trim().slice(-300) || 'codex login stopped')));
+        setTimeout(() => reject(new Error('codex did not show a sign-in code')), 30_000);
+      });
+      this.deviceLogins.set(account.id, { ...found, expiresAt: Date.now() + 15 * 60_000, proc });
+      return { account, ...found };
+    } catch (e) {
+      proc.kill();
+      await this.removeAiAccount(account.id);
+      throw e;
+    }
+  }
+
+  async removeAiAccount(id: string): Promise<void> {
+    const row = await this.aiAccount(id);
+    if (!row) return;
+    this.deviceLogins.get(id)?.proc.kill();
+    await this.store.db.delete(aiAccounts).where(eq(aiAccounts.id, id));
+    if (row.configDir?.startsWith(path.resolve(this.config.dataDir) + path.sep)) fs.rmSync(row.configDir, { recursive: true, force: true });
+  }
+
+  /** Skip this account for an hour after it reports a usage or rate limit. */
+  async markLimited(id: string, ms = 60 * 60_000): Promise<void> {
+    await this.store.db.update(aiAccounts).set({ limitedUntil: Date.now() + ms }).where(eq(aiAccounts.id, id));
+  }
+
+  /** A member may remove their own accounts; the workspace owner may also remove shared ones. */
+  canRemove(a: AiAccount, viewer = actingMember.getStore()): boolean {
+    if (!viewer) return true;
+    return a.memberId ? a.memberId === viewer.id : !!viewer.isOwner;
+  }
+
+  private accountView(a: AiAccount): AiAccountView {
+    const meta = AI_PROVIDERS[a.provider as AiProvider];
+    const view: AiAccountView = { id: a.id, label: a.label, method: a.method as AiAccountView['method'], shared: !a.memberId, canRemove: this.canRemove(a), signedIn: true };
+    if (a.limitedUntil && a.limitedUntil > Date.now()) view.limitedUntil = a.limitedUntil;
+    if (a.method === 'api-key') view.keyHint = `ends ${a.apiKey?.slice(-4) ?? ''}`;
+    else if (a.method === 'token') view.keyHint = `token ends ${a.apiKey?.slice(-4) ?? ''}`;
+    else if (a.configDir && meta.dirEnv) {
+      // shortcut: macOS keeps Claude credentials in the Keychain, so the file check can miss a real sign-in there.
+      view.signedIn = fs.existsSync(path.join(a.configDir, meta.dirSignedIn ?? ''));
+      const device = this.deviceLogins.get(a.id);
+      if (device && !view.signedIn && device.expiresAt > Date.now()) view.device = { url: device.url, code: device.code, expiresAt: device.expiresAt };
+      else if (!device) view.signInCommand = `${meta.dirEnv}="${a.configDir}" ${meta.cli}${meta.loginArgs ? ` ${meta.loginArgs}` : ''}`;
+    } else view.signedIn = fs.existsSync(path.join(os.homedir(), meta.credFile));
+    return view;
   }
 
   async status(): Promise<ProviderStatus[]> {
     const out: ProviderStatus[] = [];
     for (const key of ['claude', 'codex', 'gemini'] as const) {
       const meta = AI_PROVIDERS[key];
-      const [cred, cli] = await Promise.all([this.credential(key), this.cli(meta.cli)]);
+      const [accounts, cli] = await Promise.all([this.usableAccounts(key), this.cli(meta.cli)]);
       const signedIn = cli.ok && fs.existsSync(path.join(os.homedir(), meta.credFile));
       const envKey = !!this.config.env[meta.keyEnv];
-      const method = (cred?.method as ProviderStatus['method']) ?? (envKey ? 'api-key' : 'none');
+      const method = (accounts[0]?.method as ProviderStatus['method']) ?? (envKey ? 'api-key' : 'none');
       out.push({
         key,
         name: meta.name,
-        connected: !!cred || envKey,
+        connected: accounts.length > 0 || envKey,
         method,
         cliDetected: signedIn,
         oauthConfigured: false,
+        accounts: accounts.map((a) => this.accountView(a)),
         detail:
-          method === 'cli'
+          accounts.length > 1
+            ? `${accounts.length} accounts connected`
+            : method === 'cli'
             ? `Using your signed-in ${meta.cli} CLI session${cli.version ? ` (${cli.version})` : ''}`
             : method === 'api-key'
-              ? `Using an API key${envKey && !cred ? ` from ${meta.keyEnv}` : ''}`
+              ? `Using an API key${envKey && !accounts.length ? ` from ${meta.keyEnv}` : ''}`
               : signedIn
                 ? `Signed-in ${meta.cli} CLI found on this machine`
                 : `No ${meta.cli} CLI session found. Add an API key instead.`,
@@ -316,6 +466,18 @@ const isProvider = (k: string): k is ProviderKey => (PROVIDER_KEYS as string[]).
 export function authRoutes(auth: AuthService, store: Store, config: Config) {
   const app = new Hono();
 
+  /**
+   * Owners share accounts with everyone by default; anyone else's accounts are just for them.
+   * Returns the member id to store (null = shared), or an error when sharing is not allowed.
+   */
+  const ownerFor = (share: unknown): { memberId: string | null } | { error: string } => {
+    const me = actingMember.getStore();
+    const shared = typeof share === 'boolean' ? share : !!me?.isOwner;
+    if (shared && me && !me.isOwner) return { error: 'Only the workspace owner can share an account with everyone' };
+    return { memberId: shared ? null : (me?.id ?? null) };
+  };
+  const ownerOnly = 'Only the workspace owner can use the sign-ins on the server itself';
+
   app.get('/status', async (c) =>
     c.json({ providers: await auth.status(), onboardingComplete: !!(await store.getSetting<boolean>('onboardingComplete')) })
   );
@@ -333,8 +495,64 @@ export function authRoutes(auth: AuthService, store: Store, config: Config) {
     const cliName = key === 'github' ? 'gh' : AI_PROVIDERS[key].cli;
     const cli = await auth.cli(cliName);
     if (!cli.ok) return c.json({ error: `The ${cliName} CLI was not found on this machine` }, 404);
-    const account = key === 'github' ? await auth.ghLogin() : cli.version || null;
-    await auth.saveCredential(key, { method: 'cli', accessToken: null, refreshToken: null, expiresAt: null, account });
+    if (isAiProvider(key)) {
+      // The server's own CLI login is the owner's to share.
+      if (actingMember.getStore()?.isOwner === false) return c.json({ error: ownerOnly }, 403);
+      const accounts = await auth.aiAccounts(key);
+      if (!accounts.some((a) => a.method === 'cli' && !a.configDir)) await auth.addAiAccount(key, 'cli');
+    } else await auth.saveCredential(key, { method: 'cli', accessToken: null, refreshToken: null, expiresAt: null, account: await auth.ghLogin() });
+    return c.json({ providers: await auth.status() });
+  });
+
+  /**
+   * Another account: an API key, a Claude subscription token from `claude setup-token`, or (owner
+   * only, since it needs a terminal on the server) a separate CLI sign-in folder.
+   */
+  app.post('/:provider/accounts', async (c) => {
+    const key = c.req.param('provider');
+    if (!isAiProvider(key)) return c.json({ error: 'Only Claude, Codex and Gemini take extra accounts' }, 400);
+    const body = (await c.req.json().catch(() => ({}))) as { method?: string; apiKey?: string; token?: string; shared?: boolean };
+    const owner = ownerFor(body.shared);
+    if ('error' in owner) return c.json({ error: owner.error }, 403);
+    if (body.method === 'api-key') {
+      if (!body.apiKey || body.apiKey.trim().length < 8) return c.json({ error: 'Enter a valid key' }, 400);
+      await auth.addAiAccount(key, 'api-key', { secret: body.apiKey.trim(), ...owner });
+    } else if (body.method === 'token') {
+      if (key !== 'claude') return c.json({ error: 'Subscription tokens are for Claude. Use an API key or ChatGPT sign-in instead.' }, 400);
+      if (!body.token || body.token.trim().length < 20) return c.json({ error: 'Paste the token that claude setup-token printed' }, 400);
+      if (!(await auth.cli('claude')).ok) return c.json({ error: 'The claude CLI is not installed on the server' }, 404);
+      await auth.addAiAccount(key, 'token', { secret: body.token.trim(), ...owner });
+    } else {
+      if (actingMember.getStore()?.isOwner === false) return c.json({ error: ownerOnly }, 403);
+      if (!(await auth.cli(AI_PROVIDERS[key].cli)).ok) return c.json({ error: `Install the ${AI_PROVIDERS[key].cli} CLI first` }, 404);
+      try {
+        await auth.addAiAccount(key, 'cli', { memberId: null });
+      } catch (e) {
+        return c.json({ error: (e as Error).message }, 400);
+      }
+    }
+    return c.json({ providers: await auth.status() });
+  });
+
+  /** Sign in with ChatGPT: the person opens the link in their own browser and enters the code. */
+  app.post('/:provider/device', async (c) => {
+    if (c.req.param('provider') !== 'codex') return c.json({ error: 'Browser sign-in is available for ChatGPT / Codex' }, 400);
+    const body = (await c.req.json().catch(() => ({}))) as { shared?: boolean };
+    const owner = ownerFor(body.shared);
+    if ('error' in owner) return c.json({ error: owner.error }, 403);
+    if (!(await auth.cli('codex')).ok) return c.json({ error: 'The codex CLI is not installed on the server' }, 404);
+    try {
+      const started = await auth.startDeviceLogin(owner.memberId);
+      return c.json({ accountId: started.account.id, url: started.url, code: started.code, providers: await auth.status() });
+    } catch (e) {
+      return c.json({ error: `Could not start the ChatGPT sign-in: ${(e as Error).message}` }, 502);
+    }
+  });
+
+  app.delete('/accounts/:id', async (c) => {
+    const row = await auth.aiAccount(c.req.param('id'));
+    if (row && !auth.canRemove(row)) return c.json({ error: 'That account belongs to someone else' }, 403);
+    await auth.removeAiAccount(c.req.param('id'));
     return c.json({ providers: await auth.status() });
   });
 
@@ -343,12 +561,19 @@ export function authRoutes(auth: AuthService, store: Store, config: Config) {
     if (!isProvider(key)) return c.json({ error: 'Unknown provider' }, 400);
     const { apiKey } = (await c.req.json().catch(() => ({}))) as { apiKey?: string };
     if (!apiKey || apiKey.trim().length < 8) return c.json({ error: 'Enter a valid key' }, 400);
-    await auth.saveCredential(key, { method: 'api-key', accessToken: apiKey.trim(), refreshToken: null, expiresAt: null, account: null });
+    if (isAiProvider(key)) {
+      const owner = ownerFor(undefined);
+      if ('error' in owner) return c.json({ error: owner.error }, 403);
+      await auth.addAiAccount(key, 'api-key', { secret: apiKey.trim(), ...owner });
+    }
+    else await auth.saveCredential(key, { method: 'api-key', accessToken: apiKey.trim(), refreshToken: null, expiresAt: null, account: null });
     return c.json({ providers: await auth.status() });
   });
 
   app.post('/:provider/disconnect', async (c) => {
-    await auth.disconnect(c.req.param('provider'));
+    const key = c.req.param('provider');
+    if (isAiProvider(key)) for (const a of await auth.usableAccounts(key)) if (auth.canRemove(a)) await auth.removeAiAccount(a.id);
+    await auth.disconnect(key);
     return c.json({ providers: await auth.status() });
   });
 

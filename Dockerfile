@@ -23,7 +23,7 @@ RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 COPY --from=build /app/dist ./dist
 COPY server ./server
 COPY src/types ./src/types
-COPY src/data ./src/data
+COPY src/lib/runners.ts ./src/lib/runners.ts
 COPY vendor ./vendor
 COPY tsconfig.json ./
 RUN mkdir -p /app/data && chown -R node:node /app
