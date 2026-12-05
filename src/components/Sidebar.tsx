@@ -163,7 +163,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 />
               </svg>
             </div>
-            <span className="text-[14px] font-semibold text-primary">Strata</span>
+            <span className="text-[14px] font-medium text-primary">Strata</span>
           </div>
 
           <button

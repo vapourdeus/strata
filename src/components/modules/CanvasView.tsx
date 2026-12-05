@@ -1129,7 +1129,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
                       : `Synthesizing ${nodes.length} canvas cards and ${roomMessages.length} messages`}
                   </span>
                 </div>
-                <h2 className="text-[18px] font-semibold text-primary">
+                <h2 className="text-[18px] font-medium text-primary">
                   {finalizeStep === 'clarify' && 'Clarify open details'}
                   {finalizeStep === 'brief' && (isFeatureExpansion ? 'Review feature delta brief' : 'Review project brief')}
                   {finalizeStep === 'milestones' && 'Milestones for Tasks'}

@@ -344,7 +344,7 @@ export const BlueprintsView: React.FC<BlueprintsViewProps> = ({
                   <div className="text-[12px] font-mono text-muted mb-1">
                     {activeDoc.id} · {activeDoc.category}
                   </div>
-                  <h1 className="text-[22px] font-semibold text-primary">{activeDoc.title}</h1>
+                  <h1 className="text-[22px] font-medium text-primary">{activeDoc.title}</h1>
                   <p className="text-[14px] text-secondary mt-2 leading-relaxed">{activeDoc.summary}</p>
                 </div>
 

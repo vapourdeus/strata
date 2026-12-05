@@ -76,9 +76,9 @@ function Shell({ title, subtitle, children }: { title: string; subtitle?: ReactN
       <div className="w-full max-w-[400px]">
         <div className="flex items-center gap-2.5 mb-8">
           <LogoMark />
-          <span className="text-[14px] font-semibold text-primary">Strata</span>
+          <span className="text-[14px] font-medium text-primary">Strata</span>
         </div>
-        <h1 className="text-[20px] font-semibold text-primary">{title}</h1>
+        <h1 className="text-[20px] font-medium text-primary">{title}</h1>
         {subtitle && <p className="text-[13px] text-secondary mt-1.5 leading-relaxed">{subtitle}</p>}
         <div className="mt-6">{children}</div>
       </div>

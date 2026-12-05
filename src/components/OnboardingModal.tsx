@@ -378,7 +378,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 />
               </svg>
             </div>
-            <span className="text-[14px] font-semibold text-primary">Strata setup</span>
+            <span className="text-[14px] font-medium text-primary">Strata setup</span>
             <span className="text-[12px] text-muted">· Step {step} of 3</span>
           </div>
 
@@ -396,7 +396,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           {step === 1 && (
             <div className="space-y-4">
               <div>
-                <h2 className="text-[18px] font-semibold text-primary">Connect your AI accounts</h2>
+                <h2 className="text-[18px] font-medium text-primary">Connect your AI accounts</h2>
                 <p className="text-[13px] text-secondary mt-1 leading-relaxed">
                   Connect your own Claude, ChatGPT and Gemini accounts so your work runs on your plans. Sign in with ChatGPT, paste a Claude subscription token, or add API keys. Add several and Strata switches when one runs out.
                 </p>
@@ -444,7 +444,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           {step === 2 && (
             <div className="space-y-4">
               <div>
-                <h2 className="text-[18px] font-semibold text-primary">Connect repos and cloud files</h2>
+                <h2 className="text-[18px] font-medium text-primary">Connect repos and cloud files</h2>
                 <p className="text-[13px] text-secondary mt-1 leading-relaxed">
                   Link GitHub for pull requests and direct merges, and mirror a Google Drive or SharePoint folder into your Files tab. You can change these anytime in Connectors.
                 </p>
@@ -486,7 +486,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           {step === 3 && (
             <div className="space-y-4">
               <div>
-                <h2 className="text-[18px] font-semibold text-primary">How do you want to start?</h2>
+                <h2 className="text-[18px] font-medium text-primary">How do you want to start?</h2>
                 <p className="text-[13px] text-secondary mt-1 leading-relaxed">
                   Pick a starting point. The question mark at the bottom of the sidebar opens a guided walkthrough any time.
                 </p>

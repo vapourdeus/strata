@@ -157,7 +157,7 @@ export function ShareModal({ open, session, onClose, onChanged }: Props) {
         <div className="px-6 py-4 border-b border-hairline flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
             <Users className="w-4 h-4 text-secondary" strokeWidth={1.5} />
-            <span className="text-[14px] font-semibold text-primary">Share and invite</span>
+            <span className="text-[14px] font-medium text-primary">Share and invite</span>
           </div>
           <button onClick={onClose} className="text-muted hover:text-primary cursor-pointer" aria-label="Close">
             <X className="w-4 h-4" strokeWidth={1.5} />
