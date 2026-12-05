@@ -393,6 +393,11 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
     setCanvasEdges((prev) => prev.filter((e) => e.boardId !== activeBoard.id));
   };
 
+  const handleDeleteNode = (nodeId: string) => {
+    setCanvasNodes((prev) => prev.filter((n) => n.id !== nodeId));
+    setCanvasEdges((prev) => prev.filter((e) => e.from !== nodeId && e.to !== nodeId));
+  };
+
   const requireLive = () => {
     if (!live) throw new Error('Start the Strata server with npm run dev to finalize with a model');
   };
@@ -924,6 +929,7 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
                 onSaveCardToFiles={handleSaveCardToFiles}
                 onSendRoomMessage={handleSendRoomMessage}
                 onClearCanvas={handleClearCanvas}
+                onDeleteNode={handleDeleteNode}
                 finalize={finalizeApi}
                 cursors={ws.cursors}
                 onCursorMove={(x, y) => ws.sendCursor(x, y, currentUser.name)}

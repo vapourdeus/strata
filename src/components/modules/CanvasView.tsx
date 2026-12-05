@@ -1,5 +1,5 @@
 import { ModelMenu } from '../ModelMenu';
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Plus,
   ThumbsUp,
@@ -8,6 +8,7 @@ import {
   Mic,
   ArrowUp,
   X,
+  Trash2,
   Eraser,
   Check,
   ChevronDown,
@@ -59,6 +60,7 @@ interface CanvasViewProps {
   onSaveCardToFiles: (node: CanvasNode) => void;
   onSendRoomMessage: (text: string, askModel?: AgentModelId, generateKind?: CanvasNodeKind) => void;
   onClearCanvas: () => void;
+  onDeleteNode: (nodeId: string) => void;
   finalize: FinalizeApi;
   cursors?: { clientId: string; name: string; x: number; y: number }[];
   onCursorMove?: (x: number, y: number) => void;
@@ -201,6 +203,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
   onSaveCardToFiles,
   onSendRoomMessage,
   onClearCanvas,
+  onDeleteNode,
   finalize,
   cursors = [],
   onCursorMove,
@@ -219,6 +222,61 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
   const [fileFormat, setFileFormat] = useState<GeneratedFileFormat>('pdf');
   const [genModel, setGenModel] = useState<AgentModelId>('claude-opus');
   const [listening, setListening] = useState(false);
+
+  const recognitionRef = useRef<{ stop: () => void } | null>(null);
+  type SpeechCtor = new () => {
+    lang: string;
+    interimResults: boolean;
+    onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
+    onend: () => void;
+    start: () => void;
+    stop: () => void;
+  };
+  const SpeechRecognition = (window as unknown as { SpeechRecognition?: SpeechCtor; webkitSpeechRecognition?: SpeechCtor }).SpeechRecognition
+    ?? (window as unknown as { webkitSpeechRecognition?: SpeechCtor }).webkitSpeechRecognition;
+  const speechSupported = !!SpeechRecognition;
+  const toggleListening = () => {
+    if (listening) {
+      recognitionRef.current?.stop();
+      return;
+    }
+    if (!SpeechRecognition) return;
+    const rec = new SpeechRecognition();
+    rec.lang = navigator.language;
+    rec.interimResults = false;
+    rec.onresult = (e) => {
+      const text = Array.from(e.results).map((r) => r[0].transcript).join(' ').trim();
+      if (text) setPrompt((p) => (p ? `${p} ${text}` : text));
+    };
+    rec.onend = () => setListening(false);
+    recognitionRef.current = rec;
+    setListening(true);
+    rec.start();
+  };
+
+  // People on this board right now: you plus everyone whose cursor is here.
+  const onBoard = [currentUser.name, ...cursors.map((c) => c.name).filter((n) => n && n !== currentUser.name)];
+
+  const deleteNode = (node: CanvasNode) => {
+    if (!window.confirm(`Delete "${node.title}"?`)) return;
+    onDeleteNode(node.id);
+    setSelectedId(null);
+  };
+
+  // Delete or Backspace removes the selected card, unless you are typing somewhere.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+      if ((e.target as HTMLElement).closest('input, textarea, select, [contenteditable]')) return;
+      const node = nodes.find((n) => n.id === selectedId);
+      if (node) {
+        e.preventDefault();
+        deleteNode(node);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
 
   // Node feedback comment & manual add modal
   const [commentText, setCommentText] = useState('');
@@ -478,18 +536,18 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
             {/* Live synced presence */}
             <div className="h-9 px-3 rounded-[8px] bg-surface border border-hairline flex items-center gap-2">
               <div className="flex -space-x-1.5">
-                {Object.values(members).map((m) => (
+                {onBoard.map((name, i) => (
                   <div
-                    key={m.id}
-                    title={`${m.name} synced live`}
+                    key={`${name}-${i}`}
+                    title={`${name} is on this canvas`}
                     className="w-6 h-6 rounded-full bg-subtle border border-hairline flex items-center justify-center text-[10px] font-medium text-secondary"
                   >
-                    {m.initials}
+                    {name.slice(0, 2).toUpperCase()}
                   </div>
                 ))}
               </div>
               <span className="w-1.5 h-1.5 rounded-full bg-accent ml-0.5" />
-              <span className="text-[12px] text-secondary">Live sync</span>
+              <span className="text-[12px] text-secondary">{onBoard.length > 1 ? `${onBoard.length} here` : 'Live sync'}</span>
             </div>
 
             <button
@@ -503,11 +561,13 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
 
             {nodes.length > 0 && (
               <button
-                onClick={onClearCanvas}
+                onClick={() => {
+                  if (window.confirm(`Remove all ${nodes.length} cards from this canvas?`)) onClearCanvas();
+                }}
                 className="h-9 px-3 rounded-[8px] bg-surface border border-hairline hover:border-strong flex items-center gap-1.5 text-[12px] text-muted hover:text-primary transition-colors cursor-pointer"
               >
                 <Eraser className="w-3.5 h-3.5" strokeWidth={1.5} />
-                <span>Blank</span>
+                <span>Clear</span>
               </button>
             )}
 
@@ -754,13 +814,23 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
             className="absolute top-16 right-5 w-[280px] rounded-[12px] bg-elevated border border-strong p-4 z-20 space-y-3"
           >
             <div className="flex items-start justify-between gap-2">
-              <div>
+              <div className="min-w-0">
                 <div className="text-[13.5px] font-medium text-primary">{selectedNode.title}</div>
                 <div className="text-[11.5px] text-muted mt-0.5">{selectedNode.milestone}</div>
               </div>
-              <button onClick={() => setSelectedId(null)} className="text-muted hover:text-primary cursor-pointer">
-                <X className="w-4 h-4" strokeWidth={1.5} />
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  onClick={() => deleteNode(selectedNode)}
+                  title="Delete card (Delete key)"
+                  aria-label="Delete card"
+                  className="w-7 h-7 rounded-[6px] flex items-center justify-center text-muted hover:text-primary hover-surface cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" strokeWidth={1.5} />
+                </button>
+                <button onClick={() => setSelectedId(null)} aria-label="Close" className="w-7 h-7 rounded-[6px] flex items-center justify-center text-muted hover:text-primary hover-surface cursor-pointer">
+                  <X className="w-4 h-4" strokeWidth={1.5} />
+                </button>
+              </div>
             </div>
 
             <p className="text-[12.5px] text-secondary leading-relaxed">{selectedNode.note}</p>
@@ -810,14 +880,11 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
             className="rounded-[14px] bg-elevated border border-strong p-2.5 space-y-2"
           >
             <div className="flex items-center gap-2">
+              {speechSupported && (
               <button
                 type="button"
-                onClick={() => {
-                  setListening((v) => !v);
-                  if (!listening && !prompt) {
-                    setPrompt('Generate a PDF rules summary for the artifact auction house');
-                  }
-                }}
+                onClick={toggleListening}
+                aria-pressed={listening}
                 title="Voice input"
                 className={`w-8 h-8 rounded-[8px] flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
                   listening ? 'bg-accent text-white' : 'text-muted hover:text-primary hover-surface'
@@ -825,6 +892,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
               >
                 <Mic className="w-4 h-4" strokeWidth={1.5} />
               </button>
+              )}
 
               <input
                 value={prompt}
