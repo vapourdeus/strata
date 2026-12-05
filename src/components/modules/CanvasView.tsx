@@ -210,7 +210,8 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
 }) => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [linkingFromId, setLinkingFromId] = useState<string | null>(null);
-  const [roomOpen, setRoomOpen] = useState(true);
+  // Room chat starts closed on narrow screens, where it covers the canvas.
+  const [roomOpen, setRoomOpen] = useState(() => window.matchMedia('(min-width: 1024px)').matches);
   const [roomInput, setRoomInput] = useState('');
   const [boardMenuOpen, setBoardMenuOpen] = useState(false);
   const [newBoardOpen, setNewBoardOpen] = useState(false);
@@ -471,7 +472,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
   ];
 
   return (
-    <div className="h-full w-full flex overflow-hidden">
+    <div className="h-full w-full flex overflow-hidden relative">
       {/* Main spatial dot-grid canvas (Obsidian-style pan & zoom) */}
       <div
         ref={surfaceRef}
@@ -547,7 +548,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
                 ))}
               </div>
               <span className="w-1.5 h-1.5 rounded-full bg-accent ml-0.5" />
-              <span className="text-[12px] text-secondary">{onBoard.length > 1 ? `${onBoard.length} here` : 'Live sync'}</span>
+              <span className="text-[12px] text-secondary hidden sm:inline">{onBoard.length > 1 ? `${onBoard.length} here` : 'Live sync'}</span>
             </div>
 
             <button
@@ -592,7 +593,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
               }`}
             >
               <PanelRight className="w-4 h-4 shrink-0" strokeWidth={1.5} />
-              <span>Room chat</span>
+              <span className="hidden sm:inline">Room chat</span>
               <span className="font-mono tabular-nums text-muted">{roomMessages.length}</span>
             </button>
 
@@ -811,7 +812,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
           <div
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
-            className="absolute top-16 right-5 w-[280px] rounded-[12px] bg-elevated border border-strong p-4 z-20 space-y-3"
+            className="absolute top-16 right-3 left-3 sm:left-auto sm:right-5 sm:w-[280px] rounded-[12px] bg-elevated border border-strong p-4 z-20 space-y-3"
           >
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
@@ -958,10 +959,13 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
 
       {/* Shared Canvas Group Chat Sidebar */}
       {roomOpen && (
-        <aside className="w-[312px] shrink-0 border-l border-hairline bg-surface/50 flex flex-col">
-          <div className="h-11 px-4 border-b border-hairline flex items-center justify-between shrink-0">
+        <aside className="w-full max-w-[360px] lg:w-[312px] shrink-0 border-l border-hairline bg-canvas lg:bg-surface/50 flex flex-col absolute inset-y-0 right-0 z-30 lg:static">
+          <div className="h-11 px-4 border-b border-hairline flex items-center justify-between gap-2 shrink-0">
             <span className="text-[13px] font-medium text-primary">Room chat</span>
-            <span className="text-[11.5px] text-muted">Team + {runners[genModel]?.name}</span>
+            <span className="text-[11.5px] text-muted truncate flex-1 text-right">Team + {runners[genModel]?.name}</span>
+            <button onClick={() => setRoomOpen(false)} aria-label="Close room chat" className="lg:hidden text-muted hover:text-primary cursor-pointer">
+              <X className="w-4 h-4" strokeWidth={1.5} />
+            </button>
           </div>
 
           <div className="flex-1 overflow-y-auto p-3.5 space-y-3">

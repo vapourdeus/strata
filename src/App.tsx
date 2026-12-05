@@ -70,6 +70,7 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [guideAutoStart, setGuideAutoStart] = useState<string | null>(null);
   const clearGuideAutoStart = useCallback(() => setGuideAutoStart(null), []);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [providers, setProviders] = useState<ProviderStatus[]>([]);
   const [agentDrawerOpen, setAgentDrawerOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -889,6 +890,8 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
               }
             : undefined
         }
+        mobileOpen={menuOpen}
+        onCloseMobile={() => setMenuOpen(false)}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
       />
@@ -902,6 +905,7 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
           onOpenCommand={() => setCommandOpen(true)}
           onStartOnboardingDemo={startOnboardingDemo}
           onOpenImportProject={() => setImportOpen(true)}
+          onOpenMenu={() => setMenuOpen(true)}
         />
 
 
