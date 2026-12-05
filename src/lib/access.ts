@@ -52,6 +52,9 @@ export const accessApi = {
   members: () => api<{ users: AccessUser[]; invites: InviteSummary[] }>('/api/access/members'),
   setMode: (mode: AccessMode) => post<{ mode: AccessMode }>('/api/access/mode', { mode }),
   invite: (role: 'member' | 'owner' = 'member') => post<{ token: string; expiresAt: number; invites: InviteSummary[] }>('/api/access/invites', { role }),
+  /** Create an invite and have the server email the link, built on the address `base`. */
+  emailInvite: (email: string, base: string) =>
+    post<{ token: string; sent: boolean; sendError?: string; invites: InviteSummary[] }>('/api/access/invites', { role: 'member', email, base }),
   revokeInvite: (id: string) => api<{ invites: InviteSummary[] }>(`/api/access/invites/${id}`, { method: 'DELETE' }),
   removeUser: (id: string) => api<{ users: AccessUser[] }>(`/api/access/users/${id}`, { method: 'DELETE' }),
   share: () => api<ShareStatus>('/api/access/share'),

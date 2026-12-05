@@ -151,7 +151,9 @@ Strata starts in **Just me** mode: no sign-in, and it only opens on your compute
    - **Same Wi-Fi** for people in the room.
    - **Tailscale** for a private team network anywhere, with HTTPS.
    - **Public link** for a temporary https link through Cloudflare, with nothing to install for your teammates.
-3. Click **Create invite link** and send it. Links work once and expire after 7 days.
+3. Click **Create invite link** and send it, or enter an address and click **Email invite** to have Strata send it. Links work once and expire after 7 days.
+
+To send invites by email, set up **Email** in the same window (presets for Gmail, Outlook and Resend, or any SMTP server), or set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` and `SMTP_FROM` in `.env`. Strata checks the connection before saving, and **Send test** confirms delivery.
 
 Everyone who joins has their own name, cursor and sign-in. Shared visitors always reach Strata's own server, never the development server, and every request is checked against their session. While you share from your laptop, the workspace is only reachable while it is on, and agents run on the AI accounts connected there.
 
@@ -196,6 +198,7 @@ Everything is optional. Copy `.env.example` to `.env` and fill in only what you 
 | `GITHUB_TOKEN` or `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | Pull requests, CI checks, merges, private repo import. A signed-in `gh` CLI also works. |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google Drive by link, on servers. Not needed with Google Drive for desktop. |
 | `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` / `MICROSOFT_TENANT_ID` | SharePoint / OneDrive by link, on servers. Not needed with the OneDrive app. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Sending invite emails. Can also be set in the app. |
 | `COMPOSIO_API_KEY` | Optional Composio bridge for other SaaS tools |
 | `STRATA_PUBLIC_URL` | The URL people open Strata at. Used for OAuth callbacks. |
 | `DATABASE_URL`, `STRATA_DATA_DIR`, `PORT`, `HOST` | Storage and network. Servers set `HOST=0.0.0.0`. |

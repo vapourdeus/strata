@@ -20,6 +20,7 @@ import { fileRoutes } from './routes/files';
 import { connectorRoutes } from './routes/connectors';
 import { importRoutes } from './routes/import';
 import { feedbackApi, feedbackRoutes } from './routes/feedback';
+import { emailRoutes } from './routes/email';
 import { syncRoots } from './integrations/mirror';
 
 export interface CreateOptions {
@@ -109,7 +110,8 @@ export async function createApp(opts: CreateOptions = {}) {
   app.use('/floorplans/*', accessGuard(ctx.access));
 
   app.get('/api/health', (c) => c.json({ ok: true, runnerMode: config.runnerMode }));
-  app.route('/api/access', accessRoutes(ctx.access, ctx.share));
+  app.route('/api/access', accessRoutes(ctx.access, ctx.share, undefined, ctx));
+  app.route('/api', emailRoutes(ctx));
   app.route('/api', workspaceRoutes(ctx));
   app.route('/api/auth', authRoutes(auth, store, config));
   app.route('/api', canvasRoutes(ctx));
