@@ -1,11 +1,26 @@
 import type { AgentModelId, AgentRunnerStatus } from '../../src/types/strata';
 import { RUNNERS } from '../../src/lib/runners';
 import { MODEL_CATALOG, modelLabel } from '../../src/lib/models';
-import type { AuthService } from '../auth/oauth';
+import { AI_PROVIDERS, type AiProvider, type AuthService } from '../auth/oauth';
 import type { Config } from '../config';
 import { streamLines, tidyCopy } from '../util';
 
 export type Backend = AgentRunnerStatus['backend'];
+
+/** Errors that mean "this account is out of quota", as worded by the CLIs and APIs. */
+export const LIMIT_RE = /usage limit|rate limit|rate_limit|quota|insufficient_quota|credit balance|\b429\b/i;
+
+/** One way to run a model: a specific account, or the environment fallback. */
+interface Candidate {
+  backend: Backend;
+  accountId?: string;
+  apiKey?: string;
+  env?: Record<string, string>;
+}
+
+const providerFor = (id: AgentModelId): AiProvider => (id === 'codex' ? 'codex' : id === 'gemini' ? 'gemini' : 'claude');
+const CLI_BACKEND: Record<AiProvider, Backend> = { claude: 'claude-cli', codex: 'codex-cli', gemini: 'gemini-cli' };
+const API_BACKEND: Record<AiProvider, Backend> = { claude: 'anthropic-api', codex: 'openai-api', gemini: 'gemini-api' };
 
 export interface RunRequest {
   runnerId: AgentModelId;
@@ -167,23 +182,24 @@ export class Orchestrator {
     );
   }
 
-  async backendFor(id: AgentModelId): Promise<Backend> {
-    if (this.config.runnerMode === 'local') return 'local';
-    const provider = id === 'codex' ? 'codex' : id === 'gemini' ? 'gemini' : 'claude';
-    const cred = await this.auth.credential(provider);
-    const key = await this.auth.apiKey(provider);
-    const preferKey = cred?.method === 'api-key';
-    if (provider === 'claude') {
-      if (!preferKey && (await this.auth.cli('claude')).ok) return 'claude-cli';
-      if (key) return 'anthropic-api';
-    } else if (provider === 'codex') {
-      if (!preferKey && (await this.auth.cli('codex')).ok) return 'codex-cli';
-      if (key) return 'openai-api';
-    } else {
-      if (key) return 'gemini-api';
-      if ((await this.auth.cli('gemini')).ok) return 'gemini-cli';
+  /** Accounts that can run `id` right now, in the order they were added, then the env key. */
+  async candidates(id: AgentModelId): Promise<Candidate[]> {
+    if (this.config.runnerMode === 'local') return [];
+    const provider = providerFor(id);
+    const meta = AI_PROVIDERS[provider];
+    const [accounts, cli] = await Promise.all([this.auth.aiAccounts(provider), this.auth.cli(meta.cli)]);
+    const now = Date.now();
+    const out: Candidate[] = [];
+    for (const a of accounts) {
+      if (a.limitedUntil && a.limitedUntil > now) continue;
+      if (a.method === 'api-key' && a.apiKey) out.push({ backend: API_BACKEND[provider], accountId: a.id, apiKey: a.apiKey });
+      else if (a.method === 'cli' && cli.ok) out.push({ backend: CLI_BACKEND[provider], accountId: a.id, env: a.configDir && meta.dirEnv ? { [meta.dirEnv]: a.configDir } : undefined });
     }
-    return 'local';
+    // Nothing connected yet: a CLI already signed in on this machine still works.
+    if (!accounts.length && cli.ok) out.push({ backend: CLI_BACKEND[provider] });
+    const envKey = this.config.env[meta.keyEnv];
+    if (envKey) out.push({ backend: API_BACKEND[provider], apiKey: envKey });
+    return out;
   }
 
   /** The runner as people see it: its static details named after the model it uses now. */
@@ -193,58 +209,69 @@ export class Orchestrator {
   }
 
   async runners(): Promise<AgentRunnerStatus[]> {
+    const now = Date.now();
     return Promise.all(
       Object.values(RUNNERS).map(async (r) => {
-        const backend = await this.backendFor(r.id);
+        const [cands, accounts] = await Promise.all([this.candidates(r.id), this.auth.aiAccounts(providerFor(r.id))]);
+        const limited = accounts.length > 0 && accounts.every((a) => a.limitedUntil && a.limitedUntil > now);
         const model = (await this.model(r.id, 'api')) || undefined;
-        return { ...r, name: model ? modelLabel(model) : r.name, model, backend, available: backend !== 'local' };
+        return { ...r, name: model ? modelLabel(model) : r.name, model, backend: cands[0]?.backend ?? 'local', available: cands.length > 0, accounts: cands.length, limited };
       })
     );
   }
 
+  private exec(c: Candidate, req: RunRequest, prompt: string, push: (d: string) => void): Promise<{ final?: string; error?: string }> {
+    switch (c.backend) {
+      case 'claude-cli':
+        return this.claudeCli(req, prompt, push, c.env);
+      case 'codex-cli':
+        return this.codexCli(req, prompt, push, c.env);
+      case 'gemini-cli':
+        return this.geminiCli(req, prompt, push, c.env);
+      case 'anthropic-api':
+        return this.anthropicApi(req, push, c.apiKey ?? '');
+      case 'openai-api':
+        return this.openaiApi(req, push, c.apiKey ?? '');
+      case 'gemini-api':
+        return this.geminiApi(req, push, c.apiKey ?? '');
+      default:
+        return Promise.resolve({ final: this.local(req) });
+    }
+  }
+
   async run(req: RunRequest): Promise<RunResult> {
-    const backend = await this.backendFor(req.runnerId);
     const fullPrompt = req.system ? `${req.system}\n\n---\n\n${req.prompt}` : req.prompt;
     let text = '';
     const push = (d: string) => {
       text += d;
       req.onDelta?.(d);
     };
-    try {
-      let res: { final?: string; error?: string };
-      switch (backend) {
-        case 'claude-cli':
-          res = await this.claudeCli(req, fullPrompt, push);
-          break;
-        case 'codex-cli':
-          res = await this.codexCli(req, fullPrompt, push);
-          break;
-        case 'gemini-cli':
-          res = await this.geminiCli(req, fullPrompt, push);
-          break;
-        case 'anthropic-api':
-          res = await this.anthropicApi(req, push);
-          break;
-        case 'openai-api':
-          res = await this.openaiApi(req, push);
-          break;
-        case 'gemini-api':
-          res = await this.geminiApi(req, push);
-          break;
-        default:
-          res = { final: this.local(req) };
+    let lastError: Error | undefined;
+    for (const cand of await this.candidates(req.runnerId)) {
+      try {
+        const res = await this.exec(cand, req, fullPrompt, push);
+        if (res.error && !text && !res.final) throw new Error(res.error);
+        if (res.final && !text) push(res.final);
+        else if (res.final && res.final.length > text.length) text = res.final;
+        return { text: tidyCopy(text.trim()), backend: cand.backend };
+      } catch (e) {
+        lastError = e as Error;
+        // Out of quota before any output: park this account and continue on the next one.
+        if (!text && cand.accountId && LIMIT_RE.test(lastError.message)) {
+          await this.auth.markLimited(cand.accountId);
+          continue;
+        }
+        break;
       }
-      if (res.error && !text && !res.final) throw new Error(res.error);
-      if (res.final && !text) push(res.final);
-      else if (res.final && res.final.length > text.length) text = res.final;
-      return { text: tidyCopy(text.trim()), backend };
-    } catch (e) {
-      // Never leave the user without an answer: fall back to the local runner.
-      const fallback = this.local(req);
-      const note = `${RUNNERS[req.runnerId]?.name ?? 'Agent'} could not be reached (${(e as Error).message.slice(0, 160)}). Local fallback answer:\n\n`;
-      if (!text) push(note + fallback);
-      return { text: tidyCopy(text.trim()), backend: 'local', error: (e as Error).message };
     }
+    if (!lastError) {
+      push(this.local(req));
+      return { text: tidyCopy(text.trim()), backend: 'local' };
+    }
+    // Never leave the user without an answer: fall back to the local runner.
+    const note = `${RUNNERS[req.runnerId]?.name ?? 'Agent'} could not be reached (${lastError.message.slice(0, 160)}). Local fallback answer:\n\n`;
+    if (!text) push(note + this.local(req));
+    return { text: tidyCopy(text.trim()), backend: 'local', error: lastError.message };
   }
 
   private local(req: RunRequest): string {
@@ -253,13 +280,14 @@ export class Orchestrator {
     return `${name} (local mode) read your request: "${req.prompt.slice(0, 200)}". Connect a CLI session or API key in Setup guide for full answers.`;
   }
 
-  private async claudeCli(req: RunRequest, prompt: string, push: (d: string) => void) {
+  private async claudeCli(req: RunRequest, prompt: string, push: (d: string) => void, env?: Record<string, string>) {
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--model', await this.model(req.runnerId, 'cli')];
     args.push('--permission-mode', req.mode === 'task' ? 'acceptEdits' : 'plan');
     let final: string | undefined;
     let error: string | undefined;
     const out = await streamLines('claude', args, {
       cwd: req.cwd,
+      env,
       input: prompt,
       signal: req.signal,
       onLine: (line) => {
@@ -273,7 +301,7 @@ export class Orchestrator {
     return { final, error };
   }
 
-  private async codexCli(req: RunRequest, prompt: string, push: (d: string) => void) {
+  private async codexCli(req: RunRequest, prompt: string, push: (d: string) => void, env?: Record<string, string>) {
     const args = ['exec', '--json', '--skip-git-repo-check', '-s', req.mode === 'task' ? 'workspace-write' : 'read-only'];
     const model = (await this.prefs()).codex || this.config.env.STRATA_CODEX_MODEL;
     if (model) args.push('-m', model);
@@ -283,6 +311,7 @@ export class Orchestrator {
     let error: string | undefined;
     const out = await streamLines('codex', args, {
       cwd: req.cwd,
+      env,
       input: prompt,
       signal: req.signal,
       onLine: (line) => {
@@ -296,14 +325,13 @@ export class Orchestrator {
     return { final, error };
   }
 
-  private async geminiCli(req: RunRequest, prompt: string, push: (d: string) => void) {
+  private async geminiCli(req: RunRequest, prompt: string, push: (d: string) => void, env?: Record<string, string>) {
     const geminiModel = (await this.prefs()).gemini || this.config.env.STRATA_GEMINI_MODEL;
-    const out = await streamLines('gemini', [...(geminiModel ? ['-m', geminiModel] : []), '-p', '-'], { cwd: req.cwd, input: prompt, signal: req.signal, onLine: (l) => push(`${l}\n`) });
+    const out = await streamLines('gemini', [...(geminiModel ? ['-m', geminiModel] : []), '-p', '-'], { cwd: req.cwd, env, input: prompt, signal: req.signal, onLine: (l) => push(`${l}\n`) });
     return out.code === 0 ? {} : { error: out.stderr.slice(0, 300) || 'gemini failed' };
   }
 
-  private async anthropicApi(req: RunRequest, push: (d: string) => void) {
-    const key = await this.auth.apiKey('claude');
+  private async anthropicApi(req: RunRequest, push: (d: string) => void, key: string) {
     const res = await this.fetchFn('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       signal: req.signal,
@@ -328,8 +356,7 @@ export class Orchestrator {
     return {};
   }
 
-  private async openaiApi(req: RunRequest, push: (d: string) => void) {
-    const key = await this.auth.apiKey('codex');
+  private async openaiApi(req: RunRequest, push: (d: string) => void, key: string) {
     const res = await this.fetchFn('https://api.openai.com/v1/responses', {
       method: 'POST',
       signal: req.signal,
@@ -348,8 +375,7 @@ export class Orchestrator {
     return {};
   }
 
-  private async geminiApi(req: RunRequest, push: (d: string) => void) {
-    const key = await this.auth.apiKey('gemini');
+  private async geminiApi(req: RunRequest, push: (d: string) => void, key: string) {
     const model = await this.model(req.runnerId, 'api');
     const res = await this.fetchFn(
       `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`,

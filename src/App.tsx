@@ -499,6 +499,16 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
     await Promise.all([ws.refreshRunners(), ws.reload()]);
   };
 
+  const addAiAccount = async (key: ProviderKey, method: 'cli' | 'api-key', apiKey?: string) => {
+    setProviders((await post<{ providers: ProviderStatus[] }>(`/api/auth/${key}/accounts`, { method, apiKey })).providers);
+    await ws.refreshRunners();
+  };
+
+  const removeAiAccount = async (id: string) => {
+    setProviders((await api<{ providers: ProviderStatus[] }>(`/api/auth/accounts/${encodeURIComponent(id)}`, { method: 'DELETE' })).providers);
+    await ws.refreshRunners();
+  };
+
   const handleToggleConnector = async (id: string) => {
     const row = connectors.find((c) => c.id === id);
     if (!row) return;
@@ -783,6 +793,8 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
         providers={providers}
         onConnect={connectProvider}
         onDisconnect={disconnectProvider}
+        onAddAccount={addAiAccount}
+        onRemoveAccount={removeAiAccount}
         onFinishPath={(path, guide, driveUrl) => void finishOnboarding(path, guide, driveUrl)}
         onClose={() => {
           setOnboardingOpen(false);

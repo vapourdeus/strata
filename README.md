@@ -77,6 +77,8 @@ A first session takes about ten minutes. The app shows the same four steps as a 
 
 On first launch Strata looks for the `claude`, `codex`, `gemini` and `gh` CLIs on your machine. Click **Use CLI session** for each one you are signed in to. No CLI? Paste an API key instead, or skip and use the local runner.
 
+You can connect more than one account per provider. Click **Add account** to add another API key, or to sign a second Claude or Codex account in to its own folder: Strata shows the command to run (it uses `CLAUDE_CONFIG_DIR` or `CODEX_HOME`). When an account reports a usage or rate limit, Strata pauses it for an hour and carries on with the next one. Gemini's CLI keeps one sign-in per machine, so extra Gemini accounts are API keys.
+
 ### 2. Shape the idea on Canvas
 
 <img src="docs/screenshots/canvas.png" alt="Canvas with notes, a wireframe and room chat" width="720" />

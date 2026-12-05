@@ -26,7 +26,6 @@ export interface AgentRunner {
   id: AgentModelId;
   name: string;
   provider: string;
-  quotaRemaining: number;
 }
 
 export interface CanvasComment {
@@ -277,7 +276,6 @@ export interface TaskItem {
   };
   handoffNote?: {
     fromRunner: AgentModelId;
-    quotaRemaining: number;
     summary: string;
     switchedTo?: AgentModelId;
   };
@@ -325,6 +323,10 @@ export interface AgentRunnerStatus extends AgentRunner {
   available: boolean;
   /** The specific model this runner uses, chosen per provider in the model picker. */
   model?: string;
+  /** Connected accounts that can run this model right now. */
+  accounts: number;
+  /** Every connected account for this provider has hit a usage limit. */
+  limited: boolean;
   backend: 'claude-cli' | 'codex-cli' | 'gemini-cli' | 'anthropic-api' | 'openai-api' | 'gemini-api' | 'local';
 }
 
@@ -382,6 +384,20 @@ export interface ProviderStatus {
   detail: string;
   /** Google Drive for desktop or OneDrive folder found on this computer (no OAuth app needed). */
   syncFolder?: string;
+  /** Claude, Codex and Gemini can each have several accounts. */
+  accounts?: AiAccountView[];
+}
+
+export interface AiAccountView {
+  id: string;
+  label: string;
+  method: 'cli' | 'api-key';
+  /** For CLI accounts: the command that signs this account in. */
+  signInCommand?: string;
+  signedIn: boolean;
+  /** Epoch ms until which this account is skipped after a usage limit. */
+  limitedUntil?: number;
+  keyHint?: string;
 }
 
 export interface ClarifyQuestion {

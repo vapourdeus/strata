@@ -255,7 +255,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             <span className="flex items-center gap-2">
               <Compass className="w-4 h-4 text-muted" strokeWidth={1.5} />
-              <span>Setup guide</span>
+              <span>AI accounts and setup</span>
             </span>
           </button>
           <button

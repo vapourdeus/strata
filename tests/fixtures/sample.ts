@@ -665,7 +665,6 @@ export const INITIAL_TASKS: TaskItem[] = [
     branch: 'wp6/world-persistence',
     handoffNote: {
       fromRunner: 'claude-opus',
-      quotaRemaining: 4,
       summary: '14/16 tests passing on wp6/world-persistence. 2 rollback edge cases left.',
     },
     startWeek: 2,

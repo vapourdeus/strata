@@ -1,12 +1,14 @@
 import React, { useState } from 'react';
-import { Check, ArrowRight, X, Workflow, Download } from 'lucide-react';
-import type { ProviderKey, ProviderStatus } from '../types/strata';
+import { Check, ArrowRight, X, Workflow, Download, Plus, Copy } from 'lucide-react';
+import type { AiAccountView, ProviderKey, ProviderStatus } from '../types/strata';
 
 interface OnboardingModalProps {
   open: boolean;
   providers: ProviderStatus[];
   onConnect: (key: ProviderKey, secret?: string) => Promise<void>;
   onDisconnect: (key: ProviderKey) => Promise<void>;
+  onAddAccount: (key: ProviderKey, method: 'cli' | 'api-key', apiKey?: string) => Promise<void>;
+  onRemoveAccount: (id: string) => Promise<void>;
   onFinishPath: (path: 'canvas' | 'import', enableGuide: boolean, driveUrl: string) => void;
   onClose: () => void;
 }
@@ -121,11 +123,157 @@ const ProviderRow: React.FC<{
   );
 };
 
+const accountStatus = (a: AiAccountView) =>
+  a.limitedUntil
+    ? `At its usage limit until ${new Date(a.limitedUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+    : a.method === 'api-key'
+      ? `API key, ${a.keyHint ?? ''}`
+      : a.signedIn
+        ? 'CLI signed in'
+        : 'Waiting for sign-in';
+
+/** Claude, Codex or Gemini: the first CLI sign-in, plus any number of extra accounts. */
+const AiProviderRow: React.FC<{
+  status: ProviderStatus | undefined;
+  providerKey: ProviderKey;
+  name: string;
+  onConnect: (key: ProviderKey, secret?: string) => Promise<void>;
+  onAddAccount: (key: ProviderKey, method: 'cli' | 'api-key', apiKey?: string) => Promise<void>;
+  onRemoveAccount: (id: string) => Promise<void>;
+}> = ({ status, providerKey, name, onConnect, onAddAccount, onRemoveAccount }) => {
+  const [busy, setBusy] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [secret, setSecret] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const accounts = status?.accounts ?? [];
+  const canCli = !!status?.cliDetected;
+  // Gemini's CLI keeps one sign-in per machine, so its extra accounts are API keys.
+  const extraCli = canCli && providerKey !== 'gemini';
+
+  const act = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+      setSecret('');
+      setAdding(false);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="p-4 space-y-2.5">
+      <div className="flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <div className="text-[13.5px] font-medium text-primary">{name}</div>
+          <div className="text-[12px] text-muted mt-0.5">{status?.detail || SUBTITLES[providerKey]}</div>
+        </div>
+        {accounts.length === 0 && canCli ? (
+          <button onClick={() => void act(() => onConnect(providerKey))} disabled={busy} className="h-8 px-3.5 rounded-[8px] text-[12px] font-medium shrink-0 cursor-pointer btn-primary disabled:opacity-40">
+            {busy ? 'Connecting' : 'Use CLI session'}
+          </button>
+        ) : (
+          <button
+            onClick={() => setAdding((v) => !v)}
+            className="h-8 px-3 rounded-[8px] text-[12px] shrink-0 flex items-center gap-1.5 cursor-pointer bg-subtle text-primary border border-hairline hover:border-strong"
+          >
+            <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
+            <span>{accounts.length ? 'Add account' : 'Add API key'}</span>
+          </button>
+        )}
+      </div>
+
+      {accounts.length > 0 && (
+        <ul className="space-y-1.5">
+          {accounts.map((a, i) => (
+            <li key={a.id} className="px-3 py-2 rounded-[8px] bg-canvas border border-hairline space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-[12px]">
+                <span className="text-primary truncate">
+                  {accounts.length > 1 && <span className="text-muted tabular-nums">{i + 1}. </span>}
+                  {a.label}
+                </span>
+                <span className="flex items-center gap-3 shrink-0">
+                  <span className="text-muted">{accountStatus(a)}</span>
+                  <button onClick={() => void act(() => onRemoveAccount(a.id))} disabled={busy} className="text-muted hover:text-primary cursor-pointer">
+                    Remove
+                  </button>
+                </span>
+              </div>
+              {a.signInCommand && !a.signedIn && (
+                <div className="space-y-1">
+                  <div className="text-[11.5px] text-muted">Run this in a terminal and sign in with the other account{providerKey === 'claude' ? ', then type /login' : ''}:</div>
+                  <div className="flex gap-1.5">
+                    <code className="flex-1 min-w-0 truncate px-2 py-1 rounded-[6px] bg-subtle font-mono text-[11px] text-primary">{a.signInCommand}</code>
+                    <button
+                      onClick={() => {
+                        void navigator.clipboard.writeText(a.signInCommand!);
+                        setCopiedId(a.id);
+                      }}
+                      aria-label="Copy command"
+                      className="px-2 rounded-[6px] bg-subtle border border-hairline text-[11px] text-secondary hover:text-primary flex items-center gap-1 cursor-pointer"
+                    >
+                      <Copy className="w-3 h-3" strokeWidth={1.5} />
+                      {copiedId === a.id ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {adding && (
+        <div className="space-y-2">
+          {extraCli && (
+            <button
+              onClick={() => void act(() => onAddAccount(providerKey, 'cli'))}
+              disabled={busy}
+              className="w-full h-8 px-3 rounded-[8px] bg-subtle border border-hairline hover:border-strong text-[12px] text-primary text-left cursor-pointer disabled:opacity-40"
+            >
+              Sign in to another {name} account with the CLI
+            </button>
+          )}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (secret.trim()) void act(() => (accounts.length ? onAddAccount(providerKey, 'api-key', secret.trim()) : onConnect(providerKey, secret.trim())));
+            }}
+            className="flex gap-2"
+          >
+            <input
+              autoFocus
+              type="password"
+              autoComplete="off"
+              value={secret}
+              onChange={(e) => setSecret(e.target.value)}
+              placeholder={`${name} API key`}
+              aria-label={`${name} API key`}
+              className="flex-1 h-8 px-3 rounded-[8px] bg-canvas border border-hairline font-mono text-[12px] text-primary outline-none focus:border-strong"
+            />
+            <button type="submit" disabled={busy || !secret.trim()} className="h-8 px-3 rounded-[8px] btn-primary text-[12px] font-medium cursor-pointer disabled:opacity-40">
+              Save
+            </button>
+          </form>
+        </div>
+      )}
+      {accounts.length > 1 && <div className="text-[11.5px] text-muted">When an account hits its usage limit, Strata moves on to the next one in this list.</div>}
+      {error && <div className="text-[12px] text-secondary">{error}</div>}
+    </div>
+  );
+};
+
 export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   open,
   providers,
   onConnect,
   onDisconnect,
+  onAddAccount,
+  onRemoveAccount,
   onFinishPath,
   onClose,
 }) => {
@@ -185,7 +333,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               <div>
                 <h2 className="text-[18px] font-semibold text-primary">Connect your AI accounts</h2>
                 <p className="text-[13px] text-secondary mt-1 leading-relaxed">
-                  Strata detects the Claude, Codex and Gemini CLIs you are already signed in to and runs them inside your workspace on your existing plans. API keys work as a fallback.
+                  Strata uses the Claude, Codex and Gemini CLIs you are already signed in to, on your existing plans, or an API key. Add several accounts per provider and Strata switches when one runs out.
                 </p>
               </div>
 
@@ -197,7 +345,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                     ['gemini', 'Gemini'],
                   ] as const
                 ).map(([key, name]) => (
-                  <ProviderRow key={key} providerKey={key} name={name} status={byKey(key)} onConnect={onConnect} onDisconnect={onDisconnect} />
+                  <AiProviderRow key={key} providerKey={key} name={name} status={byKey(key)} onConnect={onConnect} onAddAccount={onAddAccount} onRemoveAccount={onRemoveAccount} />
                 ))}
               </div>
 

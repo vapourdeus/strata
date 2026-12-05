@@ -163,7 +163,7 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
                   <div className="mt-3 p-3.5 rounded-[12px] bg-surface border border-hairline flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="space-y-0.5">
                       <div className="text-[13px] text-primary font-medium">
-                        {msg.quotaWarning.remainingPercent}% usage remaining on Claude Opus
+                        Usage limit reached on {(msg.runnerId && runners[msg.runnerId]?.name) || 'this model'}
                       </div>
                       <div className="text-[12px] text-muted">
                         {msg.quotaWarning.testsStatus} on <span className="font-mono">{msg.quotaWarning.branch}</span>

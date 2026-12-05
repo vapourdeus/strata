@@ -51,12 +51,12 @@ export function run(cmd: string, args: string[], opts: { cwd?: string; timeoutMs
 export function streamLines(
   cmd: string,
   args: string[],
-  opts: { cwd?: string; input?: string; timeoutMs?: number; onLine: (line: string) => void; signal?: AbortSignal }
+  opts: { cwd?: string; input?: string; timeoutMs?: number; onLine: (line: string) => void; signal?: AbortSignal; env?: Record<string, string> }
 ): Promise<{ code: number; stderr: string }> {
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(cmd, args, { cwd: opts.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env && { ...process.env, ...opts.env }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     } catch (e) {
       resolve({ code: 127, stderr: String(e) });
       return;

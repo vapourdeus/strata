@@ -543,7 +543,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                   <div className="text-[13px] font-medium text-primary">
                     {activeTask.handoffNote.switchedTo
                       ? `Handed over to ${runners[activeTask.handoffNote.switchedTo]?.name}`
-                      : `Claude Opus at ${activeTask.handoffNote.quotaRemaining}% usage`}
+                      : `${runners[activeTask.handoffNote.fromRunner]?.name ?? 'The agent'} hit its usage limit`}
                   </div>
                   <div className="text-[12px] text-muted">{activeTask.handoffNote.summary}</div>
                 </div>

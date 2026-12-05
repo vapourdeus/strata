@@ -4,11 +4,11 @@ import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { Hono } from 'hono';
-import type { ProviderKey, ProviderStatus } from '../../src/types/strata';
+import type { AiAccountView, ProviderKey, ProviderStatus } from '../../src/types/strata';
 import type { Config } from '../config';
-import { providerCredentials } from '../db/schema';
+import { aiAccounts, providerCredentials } from '../db/schema';
 import type { Store } from '../db/store';
-import { run } from '../util';
+import { run, uid } from '../util';
 
 type FetchFn = typeof fetch;
 
@@ -58,11 +58,20 @@ export const OAUTH_PROVIDERS: Record<OAuthProvider['key'], OAuthProvider> = {
   },
 };
 
-const AI_PROVIDERS: Record<'claude' | 'codex' | 'gemini', { name: string; cli: string; keyEnv: string; credFile: string }> = {
-  claude: { name: 'Claude', cli: 'claude', keyEnv: 'ANTHROPIC_API_KEY', credFile: '.claude' },
-  codex: { name: 'ChatGPT / Codex', cli: 'codex', keyEnv: 'OPENAI_API_KEY', credFile: '.codex' },
+export type AiProvider = 'claude' | 'codex' | 'gemini';
+export type AiAccount = typeof aiAccounts.$inferSelect;
+
+/**
+ * `dirEnv` points a CLI at its own sign-in folder, which is how one machine holds several
+ * accounts. `dirSignedIn` is the file that CLI writes there after a successful login.
+ * The Gemini CLI has no such setting, so extra Gemini accounts are API keys.
+ */
+export const AI_PROVIDERS: Record<AiProvider, { name: string; cli: string; keyEnv: string; credFile: string; dirEnv?: string; dirSignedIn?: string; loginArgs?: string }> = {
+  claude: { name: 'Claude', cli: 'claude', keyEnv: 'ANTHROPIC_API_KEY', credFile: '.claude', dirEnv: 'CLAUDE_CONFIG_DIR', dirSignedIn: '.credentials.json' },
+  codex: { name: 'ChatGPT / Codex', cli: 'codex', keyEnv: 'OPENAI_API_KEY', credFile: '.codex', dirEnv: 'CODEX_HOME', dirSignedIn: 'auth.json', loginArgs: 'login' },
   gemini: { name: 'Gemini', cli: 'gemini', keyEnv: 'GEMINI_API_KEY', credFile: '.gemini' },
 };
+export const isAiProvider = (k: string): k is AiProvider => k in AI_PROVIDERS;
 
 export interface CredentialRow {
   provider: string;
@@ -131,33 +140,87 @@ export class AuthService {
     return !!(this.config.env[p.clientIdEnv] && this.config.env[p.clientSecretEnv]);
   }
 
-  /** API key for an AI provider: stored key first, then environment. */
-  async apiKey(provider: 'claude' | 'codex' | 'gemini'): Promise<string | undefined> {
-    const cred = await this.credential(provider);
-    if (cred?.method === 'api-key' && cred.accessToken) return cred.accessToken;
-    return this.config.env[AI_PROVIDERS[provider].keyEnv] || undefined;
+  /** API key for an AI provider: first stored key that is not at its limit, then environment. */
+  async apiKey(provider: AiProvider): Promise<string | undefined> {
+    const now = Date.now();
+    const acct = (await this.aiAccounts(provider)).find((a) => a.method === 'api-key' && a.apiKey && !(a.limitedUntil && a.limitedUntil > now));
+    return acct?.apiKey ?? (this.config.env[AI_PROVIDERS[provider].keyEnv] || undefined);
+  }
+
+  aiAccounts(provider: AiProvider): Promise<AiAccount[]> {
+    return this.store.db.select().from(aiAccounts).where(eq(aiAccounts.provider, provider)).orderBy(aiAccounts.sortOrder);
+  }
+
+  /**
+   * Add an account. The first CLI account uses the CLI's normal sign-in on this machine; each
+   * further one gets its own folder under the data dir and signs in with the command we show.
+   */
+  async addAiAccount(provider: AiProvider, method: 'cli' | 'api-key', apiKey?: string): Promise<AiAccount> {
+    const meta = AI_PROVIDERS[provider];
+    const existing = await this.aiAccounts(provider);
+    const id = uid('acct');
+    let configDir: string | null = null;
+    if (method === 'cli' && existing.some((a) => a.method === 'cli' && !a.configDir)) {
+      if (!meta.dirEnv) throw Object.assign(new Error(`The ${meta.cli} CLI supports one account per machine. Add an API key for more.`), { status: 400 });
+      configDir = path.resolve(this.config.dataDir, 'ai-accounts', id);
+      fs.mkdirSync(configDir, { recursive: true });
+    }
+    const n = existing.filter((a) => a.method === method).length + 1;
+    const label = method === 'api-key' ? `API key ${n}` : configDir ? `${meta.cli} account ${n}` : `${meta.cli} on this machine`;
+    const sortOrder = Math.max(-1, ...existing.map((a) => a.sortOrder)) + 1;
+    const row: AiAccount = { id, provider, label, method, configDir, apiKey: apiKey ?? null, limitedUntil: null, createdAt: new Date().toISOString(), sortOrder };
+    await this.store.db.insert(aiAccounts).values(row);
+    return row;
+  }
+
+  async removeAiAccount(id: string): Promise<void> {
+    const [row] = await this.store.db.select().from(aiAccounts).where(eq(aiAccounts.id, id));
+    if (!row) return;
+    await this.store.db.delete(aiAccounts).where(eq(aiAccounts.id, id));
+    if (row.configDir?.startsWith(path.resolve(this.config.dataDir) + path.sep)) fs.rmSync(row.configDir, { recursive: true, force: true });
+  }
+
+  /** Skip this account for an hour after it reports a usage or rate limit. */
+  async markLimited(id: string, ms = 60 * 60_000): Promise<void> {
+    await this.store.db.update(aiAccounts).set({ limitedUntil: Date.now() + ms }).where(eq(aiAccounts.id, id));
+  }
+
+  private accountView(a: AiAccount): AiAccountView {
+    const meta = AI_PROVIDERS[a.provider as AiProvider];
+    const view: AiAccountView = { id: a.id, label: a.label, method: a.method as AiAccountView['method'], signedIn: true };
+    if (a.limitedUntil && a.limitedUntil > Date.now()) view.limitedUntil = a.limitedUntil;
+    if (a.method === 'api-key') view.keyHint = `ends ${a.apiKey?.slice(-4) ?? ''}`;
+    else if (a.configDir && meta.dirEnv) {
+      // shortcut: macOS keeps Claude credentials in the Keychain, so the file check can miss a real sign-in there.
+      view.signedIn = fs.existsSync(path.join(a.configDir, meta.dirSignedIn ?? ''));
+      view.signInCommand = `${meta.dirEnv}="${a.configDir}" ${meta.cli}${meta.loginArgs ? ` ${meta.loginArgs}` : ''}`;
+    } else view.signedIn = fs.existsSync(path.join(os.homedir(), meta.credFile));
+    return view;
   }
 
   async status(): Promise<ProviderStatus[]> {
     const out: ProviderStatus[] = [];
     for (const key of ['claude', 'codex', 'gemini'] as const) {
       const meta = AI_PROVIDERS[key];
-      const [cred, cli] = await Promise.all([this.credential(key), this.cli(meta.cli)]);
+      const [accounts, cli] = await Promise.all([this.aiAccounts(key), this.cli(meta.cli)]);
       const signedIn = cli.ok && fs.existsSync(path.join(os.homedir(), meta.credFile));
       const envKey = !!this.config.env[meta.keyEnv];
-      const method = (cred?.method as ProviderStatus['method']) ?? (envKey ? 'api-key' : 'none');
+      const method = (accounts[0]?.method as ProviderStatus['method']) ?? (envKey ? 'api-key' : 'none');
       out.push({
         key,
         name: meta.name,
-        connected: !!cred || envKey,
+        connected: accounts.length > 0 || envKey,
         method,
         cliDetected: signedIn,
         oauthConfigured: false,
+        accounts: accounts.map((a) => this.accountView(a)),
         detail:
-          method === 'cli'
+          accounts.length > 1
+            ? `${accounts.length} accounts connected`
+            : method === 'cli'
             ? `Using your signed-in ${meta.cli} CLI session${cli.version ? ` (${cli.version})` : ''}`
             : method === 'api-key'
-              ? `Using an API key${envKey && !cred ? ` from ${meta.keyEnv}` : ''}`
+              ? `Using an API key${envKey && !accounts.length ? ` from ${meta.keyEnv}` : ''}`
               : signedIn
                 ? `Signed-in ${meta.cli} CLI found on this machine`
                 : `No ${meta.cli} CLI session found. Add an API key instead.`,
@@ -333,8 +396,34 @@ export function authRoutes(auth: AuthService, store: Store, config: Config) {
     const cliName = key === 'github' ? 'gh' : AI_PROVIDERS[key].cli;
     const cli = await auth.cli(cliName);
     if (!cli.ok) return c.json({ error: `The ${cliName} CLI was not found on this machine` }, 404);
-    const account = key === 'github' ? await auth.ghLogin() : cli.version || null;
-    await auth.saveCredential(key, { method: 'cli', accessToken: null, refreshToken: null, expiresAt: null, account });
+    if (isAiProvider(key)) {
+      const accounts = await auth.aiAccounts(key);
+      if (!accounts.some((a) => a.method === 'cli' && !a.configDir)) await auth.addAiAccount(key, 'cli');
+    } else await auth.saveCredential(key, { method: 'cli', accessToken: null, refreshToken: null, expiresAt: null, account: await auth.ghLogin() });
+    return c.json({ providers: await auth.status() });
+  });
+
+  /** Another account for the same provider: a separate CLI sign-in folder, or another API key. */
+  app.post('/:provider/accounts', async (c) => {
+    const key = c.req.param('provider');
+    if (!isAiProvider(key)) return c.json({ error: 'Only Claude, Codex and Gemini take extra accounts' }, 400);
+    const body = (await c.req.json().catch(() => ({}))) as { method?: string; apiKey?: string };
+    if (body.method === 'api-key') {
+      if (!body.apiKey || body.apiKey.trim().length < 8) return c.json({ error: 'Enter a valid key' }, 400);
+      await auth.addAiAccount(key, 'api-key', body.apiKey.trim());
+    } else {
+      if (!(await auth.cli(AI_PROVIDERS[key].cli)).ok) return c.json({ error: `Install the ${AI_PROVIDERS[key].cli} CLI first` }, 404);
+      try {
+        await auth.addAiAccount(key, 'cli');
+      } catch (e) {
+        return c.json({ error: (e as Error).message }, 400);
+      }
+    }
+    return c.json({ providers: await auth.status() });
+  });
+
+  app.delete('/accounts/:id', async (c) => {
+    await auth.removeAiAccount(c.req.param('id'));
     return c.json({ providers: await auth.status() });
   });
 
@@ -343,12 +432,15 @@ export function authRoutes(auth: AuthService, store: Store, config: Config) {
     if (!isProvider(key)) return c.json({ error: 'Unknown provider' }, 400);
     const { apiKey } = (await c.req.json().catch(() => ({}))) as { apiKey?: string };
     if (!apiKey || apiKey.trim().length < 8) return c.json({ error: 'Enter a valid key' }, 400);
-    await auth.saveCredential(key, { method: 'api-key', accessToken: apiKey.trim(), refreshToken: null, expiresAt: null, account: null });
+    if (isAiProvider(key)) await auth.addAiAccount(key, 'api-key', apiKey.trim());
+    else await auth.saveCredential(key, { method: 'api-key', accessToken: apiKey.trim(), refreshToken: null, expiresAt: null, account: null });
     return c.json({ providers: await auth.status() });
   });
 
   app.post('/:provider/disconnect', async (c) => {
-    await auth.disconnect(c.req.param('provider'));
+    const key = c.req.param('provider');
+    if (isAiProvider(key)) for (const a of await auth.aiAccounts(key)) await auth.removeAiAccount(a.id);
+    await auth.disconnect(key);
     return c.json({ providers: await auth.status() });
   });
 

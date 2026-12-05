@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronRight } from 'lucide-react';
 import type { AgentModelId, AgentRunner, AgentRunnerStatus } from '../types/strata';
 import { api } from '../lib/api';
+import { runnerState } from '../lib/runners';
 import { MODEL_CATALOG, catalogFor, modelLabel, providerRunner, type ModelOption, type ProviderCatalog } from '../lib/models';
 
 type Provider = ProviderCatalog & { live?: boolean; selected: string };
@@ -111,7 +112,7 @@ export function ModelMenu({
       >
         <span className="text-muted">{catalogFor(value).provider}</span>
         <span>{label}</span>
-        {showQuota && runner && <span className="text-muted font-mono tabular-nums">{runner.quotaRemaining}%</span>}
+        {showQuota && runner && <span className="text-muted">{runnerState(runner)}</span>}
         <ChevronDown className="w-3.5 h-3.5 text-muted" strokeWidth={1.5} />
       </button>
 
