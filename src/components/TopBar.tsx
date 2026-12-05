@@ -10,7 +10,6 @@ interface TopBarProps {
   onOpenCommand: () => void;
   onStartOnboardingDemo: () => void;
   onOpenImportProject: () => void;
-  onSwitchToOngoing: () => void;
 }
 
 const TITLES: Record<ModuleId, string> = {
@@ -31,7 +30,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenCommand,
   onStartOnboardingDemo,
   onOpenImportProject,
-  onSwitchToOngoing,
 }) => {
   return (
     <header className="h-12 shrink-0 border-b border-hairline bg-canvas px-6 flex items-center justify-between gap-4">
@@ -50,15 +48,13 @@ export const TopBar: React.FC<TopBarProps> = ({
           <span>Import project</span>
         </button>
 
-        {(
-          <button
-            onClick={onStartOnboardingDemo}
-            className="h-8 px-3 rounded-[8px] bg-surface border border-hairline hover:border-strong flex items-center gap-1.5 text-[12px] text-secondary hover:text-primary transition-colors cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
-            <span>New project</span>
-          </button>
-        )}
+        <button
+          onClick={onStartOnboardingDemo}
+          className="h-8 px-3 rounded-[8px] bg-surface border border-hairline hover:border-strong flex items-center gap-1.5 text-[12px] text-secondary hover:text-primary transition-colors cursor-pointer"
+        >
+          <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
+          <span>New project</span>
+        </button>
 
         <button
           onClick={onOpenCommand}

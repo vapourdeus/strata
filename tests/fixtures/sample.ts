@@ -1,12 +1,16 @@
-import {
-  AgentRunner,
+/*
+ * Test fixture: the original sample workspace (a "Teenyverse" project plus a blank onboarding
+ * project). The app itself ships with no premade projects; only tests load this, through loadSample().
+ */
+import type { Store } from '../../server/db/store';
+import type {
   AgentThread,
+  CollectionName,
   BlueprintDoc,
   CanvasBoard,
   CanvasEdge,
   CanvasNode,
   CanvasRoomMessage,
-  ConnectorItem,
   ContextDoc,
   DriveFileItem,
   FeedbackItem,
@@ -14,39 +18,12 @@ import {
   Member,
   Project,
   TaskItem,
-} from '../types/strata';
+} from '../../src/types/strata';
 
 export const MEMBERS: Record<string, Member> = {
   anan: { id: 'anan', name: 'Anan', handle: '@anan', role: 'Systems', initials: 'AN' },
   jaime: { id: 'jaime', name: 'Jaime', handle: '@jaime', role: 'Product', initials: 'JM' },
   nuha: { id: 'nuha', name: 'Nuha', handle: '@nuha', role: 'Engineering', initials: 'NH' },
-};
-
-export const RUNNERS: Record<string, AgentRunner> = {
-  'claude-opus': {
-    id: 'claude-opus',
-    name: 'Claude Opus 5.5',
-    provider: 'Anthropic',
-    quotaRemaining: 4,
-  },
-  codex: {
-    id: 'codex',
-    name: 'GPT-6.2 Sol',
-    provider: 'OpenAI',
-    quotaRemaining: 86,
-  },
-  gemini: {
-    id: 'gemini',
-    name: 'Gemini 3.1 Pro',
-    provider: 'Google',
-    quotaRemaining: 92,
-  },
-  fable: {
-    id: 'fable',
-    name: 'Claude Fable 5.2',
-    provider: 'Anthropic',
-    quotaRemaining: 74,
-  },
 };
 
 export const INITIAL_PROJECTS: Project[] = [
@@ -113,7 +90,7 @@ export const INITIAL_CANVAS_NODES: CanvasNode[] = [
     title: 'Spectator arena feed draft',
     note: 'Quick HTML wireframe for following a single character story live.',
     kind: 'wireframe',
-    wireframeVariant: 'arena-feed',
+    wireframeVariant: 'custom',
     authorId: 'agent',
     generatedByModel: 'gemini',
     x: 364,
@@ -200,7 +177,7 @@ export const INITIAL_CANVAS_NODES: CanvasNode[] = [
     title: 'Faction territory map wireframe',
     note: 'Draft layout showing live faction borders, trade lines and active regional events.',
     kind: 'wireframe',
-    wireframeVariant: 'faction-map',
+    wireframeVariant: 'custom',
     authorId: 'agent',
     generatedByModel: 'claude-opus',
     x: 364,
@@ -390,44 +367,6 @@ export const INITIAL_DRIVE_FILES: DriveFileItem[] = [
     updatedBy: 'Fable',
     syncState: 'local',
     previewText: 'Ashen Reach World Charter\n\nFactions: Salt Guild, Iron Ward, Ash Cartographers.\nRule: Every new scene validates against active treaties.',
-  },
-];
-
-export const INITIAL_CONNECTORS: ConnectorItem[] = [
-  {
-    id: 'conn-github',
-    name: 'GitHub',
-    category: 'Core',
-    status: 'connected',
-    detail: 'Syncs branches, pull requests, CI checks and direct merges (native adapter)',
-  },
-  {
-    id: 'conn-gdrive',
-    name: 'Google Drive',
-    category: 'Storage',
-    status: 'connected',
-    detail: 'Two-way folder mirror for Files tab via Drive API v3 delta sync',
-  },
-  {
-    id: 'conn-sharepoint',
-    name: 'SharePoint / OneDrive',
-    category: 'Storage',
-    status: 'available',
-    detail: 'Two-way document library mirror via Microsoft Graph API',
-  },
-  {
-    id: 'conn-mcp',
-    name: 'Open MCP Servers',
-    category: 'MCP',
-    status: 'connected',
-    detail: 'Connect any open-source MCP server (Slack, Discord, Figma, Notion, Postgres)',
-  },
-  {
-    id: 'conn-composio',
-    name: 'Composio (Optional Bridge)',
-    category: 'Bridge',
-    status: 'available',
-    detail: 'Optional API key for 1-click OAuth to 250+ third-party SaaS apps',
   },
 ];
 
@@ -892,3 +831,43 @@ export const INITIAL_THEMES: FeedbackTheme[] = [
     ],
   },
 ];
+
+const SAMPLE = {
+  projects: INITIAL_PROJECTS,
+  boards: INITIAL_CANVAS_BOARDS,
+  nodes: INITIAL_CANVAS_NODES,
+  edges: INITIAL_CANVAS_EDGES,
+  roomMessages: INITIAL_CANVAS_MESSAGES,
+  files: INITIAL_DRIVE_FILES,
+  threads: INITIAL_THREADS,
+  contextDocs: INITIAL_CONTEXT_DOCS,
+  blueprints: INITIAL_BLUEPRINTS,
+  tasks: INITIAL_TASKS,
+  feedback: INITIAL_FEEDBACK,
+  themes: INITIAL_THEMES,
+} satisfies Partial<{ [K in CollectionName]: unknown[] }>;
+
+/** Collections whose new items sort first; load them in reverse so the fixture order holds. */
+const PREPEND = new Set<string>(['files', 'threads', 'tasks', 'feedback']);
+
+/**
+ * Load the fixture. Its people are story characters, not accounts, so assignees, authors and
+ * approvals are pointed at `memberId` (a real signed-in member).
+ */
+export async function loadSample(store: Store, memberId: string): Promise<void> {
+  const sampleIds = new Set(Object.keys(MEMBERS));
+  const remapField = (key: string, v: unknown): unknown => {
+    if ((key === 'authorId' || key === 'assigneeId') && typeof v === 'string' && sampleIds.has(v)) return memberId;
+    if (key === 'approvedBy' && Array.isArray(v)) return v.length ? [memberId] : [];
+    return remap(v);
+  };
+  const remap = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(remap);
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, remapField(k, v)]));
+    return value;
+  };
+  for (const [name, items] of Object.entries(SAMPLE) as [CollectionName, { id: string }[]][]) {
+    const ordered = PREPEND.has(name) ? [...items].reverse() : items;
+    for (const item of ordered) await store.save(name, remap(item) as { id: string });
+  }
+}

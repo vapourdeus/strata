@@ -8,7 +8,6 @@ import {
   Mic,
   ArrowUp,
   X,
-  RotateCcw,
   Eraser,
   Check,
   ChevronDown,
@@ -60,7 +59,6 @@ interface CanvasViewProps {
   onSaveCardToFiles: (node: CanvasNode) => void;
   onSendRoomMessage: (text: string, askModel?: AgentModelId, generateKind?: CanvasNodeKind) => void;
   onClearCanvas: () => void;
-  onRestoreSampleCanvas: () => void;
   finalize: FinalizeApi;
   cursors?: { clientId: string; name: string; x: number; y: number }[];
   onCursorMove?: (x: number, y: number) => void;
@@ -93,76 +91,7 @@ const GeneratingPreview: React.FC<{ label: string }> = ({ label }) => (
   </div>
 );
 
-const WireframePreview: React.FC<{ variant?: CanvasNode['wireframeVariant']; title: string }> = ({
-  variant,
-  title,
-}) => {
-  if (variant === 'faction-map') {
-    return (
-      <div className="rounded-[8px] bg-canvas border border-hairline p-2.5 space-y-2 select-none">
-        <div className="flex items-center justify-between text-[10px] font-mono text-muted">
-          <span>map / ashen-reach</span>
-          <span>3 factions</span>
-        </div>
-        <div className="grid grid-cols-12 gap-2 h-[84px]">
-          <div className="col-span-8 rounded-[6px] bg-surface border border-hairline relative overflow-hidden p-2">
-            <svg viewBox="0 0 180 76" className="w-full h-full">
-              <path
-                d="M 24 52 Q 70 18 118 38 T 162 24"
-                fill="none"
-                stroke="var(--border-strong)"
-                strokeWidth="1.2"
-                strokeDasharray="3 3"
-              />
-              <circle cx="28" cy="52" r="5" fill="var(--accent)" />
-              <circle cx="96" cy="30" r="4" fill="var(--text-secondary)" />
-              <circle cx="152" cy="28" r="4" fill="var(--text-muted)" />
-              <text x="16" y="68" fill="var(--text-muted)" fontSize="8" fontFamily="var(--font-mono)">
-                Salt Guild
-              </text>
-              <text x="82" y="18" fill="var(--text-muted)" fontSize="8" fontFamily="var(--font-mono)">
-                Iron Ward
-              </text>
-            </svg>
-          </div>
-          <div className="col-span-4 rounded-[6px] bg-surface border border-hairline p-1.5 space-y-1.5">
-            <div className="h-2 w-10 rounded bg-subtle" />
-            <div className="h-1.5 w-full rounded bg-subtle/70" />
-            <div className="h-1.5 w-4/5 rounded bg-subtle/70" />
-            <div className="h-1.5 w-3/4 rounded bg-subtle/70" />
-            <div className="h-1.5 w-full rounded bg-subtle/50" />
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (variant === 'arena-feed') {
-    return (
-      <div className="rounded-[8px] bg-canvas border border-hairline p-2.5 space-y-2 select-none">
-        <div className="flex items-center justify-between text-[10px] font-mono text-muted">
-          <span>feed / filter: scout-04</span>
-          <span>tick 1420</span>
-        </div>
-        <div className="space-y-1.5">
-          {[
-            ['1418', 'Scout-04 traded 2 salt for cloak'],
-            ['1419', 'Entered North Arena with Ally-09'],
-            ['1420', 'Stunned at 1 HP (2 ticks left)'],
-          ].map(([tick, line]) => (
-            <div
-              key={tick}
-              className="flex items-center gap-2 px-2 py-1 rounded-[5px] bg-surface border border-hairline text-[10px]"
-            >
-              <span className="font-mono text-muted">{tick}</span>
-              <span className="text-secondary truncate">{line}</span>
-            </div>
-          ))}
-        </div>
-      </div>
-    );
-  }
-
+const WireframePreview: React.FC<{ title: string }> = ({ title }) => {
   return (
     <div className="rounded-[8px] bg-canvas border border-hairline p-2.5 space-y-2 select-none">
       <div className="flex items-center justify-between text-[10px] font-mono text-muted">
@@ -272,7 +201,6 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
   onSaveCardToFiles,
   onSendRoomMessage,
   onClearCanvas,
-  onRestoreSampleCanvas,
   finalize,
   cursors = [],
   onCursorMove,
@@ -302,9 +230,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
   const [finalizeOpen, setFinalizeOpen] = useState(false);
   const [finalizeStep, setFinalizeStep] = useState<'clarify' | 'brief' | 'milestones'>('clarify');
   const [frontierModel, setFrontierModel] = useState<AgentModelId>('claude-opus');
-  const [projectNameInput, setProjectNameInput] = useState(
-    project.name
-  );
+  const [projectNameInput, setProjectNameInput] = useState(project.name);
   const [questions, setQuestions] = useState<ClarifyQuestion[]>([]);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [brief, setBrief] = useState<FinalizeBrief | null>(null);
@@ -575,21 +501,13 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
               <span>Add note</span>
             </button>
 
-            {nodes.length > 0 ? (
+            {nodes.length > 0 && (
               <button
                 onClick={onClearCanvas}
                 className="h-9 px-3 rounded-[8px] bg-surface border border-hairline hover:border-strong flex items-center gap-1.5 text-[12px] text-muted hover:text-primary transition-colors cursor-pointer"
               >
                 <Eraser className="w-3.5 h-3.5" strokeWidth={1.5} />
                 <span>Blank</span>
-              </button>
-            ) : (
-              <button
-                onClick={onRestoreSampleCanvas}
-                className="h-9 px-3 rounded-[8px] bg-surface border border-hairline hover:border-strong flex items-center gap-1.5 text-[12px] text-secondary hover:text-primary transition-colors cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.5} />
-                <span>Load example</span>
               </button>
             )}
 
@@ -723,7 +641,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
                 (node.assetUrl ? (
                   <AssetFrame url={node.assetUrl} title={node.title} />
                 ) : (
-                  <WireframePreview variant={node.wireframeVariant} title={node.title} />
+                  <WireframePreview title={node.title} />
                 ))}
 
               {node.status !== 'generating' && node.kind === 'visual' &&
@@ -1050,7 +968,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
               autoFocus
               value={newBoardName}
               onChange={(e) => setNewBoardName(e.target.value)}
-              placeholder="e.g. Guild diplomacy & trade routes"
+              placeholder="e.g. Billing and plans"
               className="w-full h-9 px-3 rounded-[8px] bg-canvas border border-hairline text-[13px] text-primary outline-none focus:border-strong"
             />
             <div className="flex justify-end gap-2">

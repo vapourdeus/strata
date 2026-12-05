@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { RUNNERS } from '../../src/data/mockData';
+import { RUNNERS } from '../../src/lib/runners';
 import type { CanvasBoard, CanvasEdge, CanvasNode, CanvasRoomMessage, Change, DriveFileItem, Project } from '../../src/types/strata';
 import { mimeFor } from '../app';
 import { assetDir, generateArtifact } from '../canvas/generate';

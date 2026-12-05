@@ -1,5 +1,5 @@
 import type { AgentModelId, AgentRunnerStatus } from '../../src/types/strata';
-import { RUNNERS } from '../../src/data/mockData';
+import { RUNNERS } from '../../src/lib/runners';
 import { MODEL_CATALOG, modelLabel } from '../../src/lib/models';
 import type { AuthService } from '../auth/oauth';
 import type { Config } from '../config';

@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { RUNNERS } from '../../src/data/mockData';
+import { RUNNERS } from '../../src/lib/runners';
 import type { AgentModelId, AgentThread, ChatMessage, ContextDoc, Project, TaskItem } from '../../src/types/strata';
 import { background, commit, type AppContext } from '../context';
 import { upsert } from '../db/store';

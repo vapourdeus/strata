@@ -16,7 +16,6 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "seed": "tsx server/db/seed-cli.ts",
-    "floorplans": "node scripts/build-floorplans.mjs",
     "reset-password": "tsx server/access/reset-password-cli.ts"
   },
   "dependencies": {
