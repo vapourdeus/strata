@@ -56,7 +56,7 @@ export interface CanvasNode {
   kind: CanvasNodeKind;
   authorId: MemberId | 'agent';
   generatedByModel?: AgentModelId;
-  wireframeVariant?: 'faction-map' | 'arena-feed' | 'trade-board' | 'custom';
+  wireframeVariant?: 'custom';
   fileMeta?: {
     filename: string;
     format: GeneratedFileFormat;

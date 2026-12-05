@@ -50,7 +50,7 @@ npm install
 npm run dev
 ```
 
-Open **http://localhost:5173**. The first run creates a local database with a sample workspace so you can click around straight away.
+Open **http://localhost:5173**. Strata starts empty, with no premade projects. Setup then helps you connect your AI accounts and create your first project.
 
 > **Windows:** if PowerShell says "running scripts is disabled on this system", type `npm.cmd` instead of `npm` (for example `npm.cmd install` and `npm.cmd run dev`). It is the same command without the blocked script wrapper.
 
@@ -224,7 +224,7 @@ Ask the owner to remove you in **Share and invite** and send a new invite. Owner
 Signing in with Google needs an OAuth app registered by whoever runs the server. The desktop apps already sync a folder on your computer, so Strata mirrors through that folder with no setup. On a server without the desktop apps, register an OAuth app and use the Drive link option.
 
 **Something looks broken. How do I start fresh?**
-`npm run seed -- --reset` restores the sample workspace.
+`npm run seed -- --reset` wipes the database and starts fresh.
 
 ## Architecture
 

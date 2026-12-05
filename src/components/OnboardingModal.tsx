@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, ArrowRight, X, Workflow, Download, Kanban } from 'lucide-react';
+import { Check, ArrowRight, X, Workflow, Download } from 'lucide-react';
 import type { ProviderKey, ProviderStatus } from '../types/strata';
 
 interface OnboardingModalProps {
@@ -7,7 +7,7 @@ interface OnboardingModalProps {
   providers: ProviderStatus[];
   onConnect: (key: ProviderKey, secret?: string) => Promise<void>;
   onDisconnect: (key: ProviderKey) => Promise<void>;
-  onFinishPath: (path: 'canvas' | 'import' | 'sample', enableGuide: boolean, driveUrl: string) => void;
+  onFinishPath: (path: 'canvas' | 'import', enableGuide: boolean, driveUrl: string) => void;
   onClose: () => void;
 }
 
@@ -281,12 +281,6 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                     title: 'Import an existing repo and Claude or Codex chat',
                     desc: 'Scan your codebase into an interactive Floorplan map and migrate your existing conversation context in one prompt.',
                     icon: <Download className="w-4 h-4 text-secondary" strokeWidth={1.5} />,
-                  },
-                  {
-                    id: 'sample' as const,
-                    title: 'Explore the Teenyverse sample workspace',
-                    desc: 'Jump straight into a running project with a Tasks board, Floorplan Blueprints, synced Drive Files and active Agent threads.',
-                    icon: <Kanban className="w-4 h-4 text-secondary" strokeWidth={1.5} />,
                   },
                 ].map((opt) => (
                   <button

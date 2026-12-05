@@ -201,7 +201,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               className="w-full h-8 px-2.5 rounded-[6px] hover-surface flex items-center gap-2 text-left text-[13px] text-secondary hover:text-primary cursor-pointer"
             >
               <Plus className="w-4 h-4" strokeWidth={1.5} />
-              <span>New project canvas</span>
+              <span>New project</span>
             </button>
             <button
               onClick={() => {

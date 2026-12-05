@@ -1,73 +1,18 @@
-import { randomBytes } from 'node:crypto';
-import {
-  INITIAL_BLUEPRINTS,
-  INITIAL_CANVAS_BOARDS,
-  INITIAL_CANVAS_EDGES,
-  INITIAL_CANVAS_MESSAGES,
-  INITIAL_CANVAS_NODES,
-  INITIAL_CONNECTORS,
-  INITIAL_CONTEXT_DOCS,
-  INITIAL_DRIVE_FILES,
-  INITIAL_FEEDBACK,
-  INITIAL_PROJECTS,
-  INITIAL_TASKS,
-  INITIAL_THEMES,
-  INITIAL_THREADS,
-  MEMBERS,
-} from '../../src/data/mockData';
-import type { CollectionMap, CollectionName } from '../../src/types/strata';
-import { members, apiKeys, projects } from './schema';
-import { upsert, type Store } from './store';
+import { MEMBERS } from '../../src/lib/members';
+import type { ConnectorItem } from '../../src/types/strata';
+import { members } from './schema';
+import type { Store } from './store';
 
-const SEED: { [K in CollectionName]: CollectionMap[K][] } = {
-  projects: INITIAL_PROJECTS,
-  boards: INITIAL_CANVAS_BOARDS,
-  nodes: INITIAL_CANVAS_NODES,
-  edges: INITIAL_CANVAS_EDGES,
-  roomMessages: INITIAL_CANVAS_MESSAGES,
-  files: INITIAL_DRIVE_FILES,
-  connectors: INITIAL_CONNECTORS.map((c) => ({ ...c, kind: c.category === 'MCP' ? 'mcp' : c.category === 'Bridge' ? 'composio' : 'native' })),
-  threads: INITIAL_THREADS,
-  contextDocs: INITIAL_CONTEXT_DOCS,
-  blueprints: INITIAL_BLUEPRINTS,
-  tasks: INITIAL_TASKS,
-  feedback: INITIAL_FEEDBACK,
-  themes: INITIAL_THEMES,
-};
+const CONNECTORS: ConnectorItem[] = [
+  { id: 'conn-github', name: 'GitHub', category: 'Core', status: 'available', kind: 'native', detail: 'Syncs branches, pull requests, CI checks and direct merges (native adapter)' },
+  { id: 'conn-gdrive', name: 'Google Drive', category: 'Storage', status: 'available', kind: 'native', detail: 'Two-way folder mirror for Files via Drive API v3 delta sync' },
+  { id: 'conn-sharepoint', name: 'SharePoint / OneDrive', category: 'Storage', status: 'available', kind: 'native', detail: 'Two-way document library mirror via Microsoft Graph delta' },
+  { id: 'conn-composio', name: 'Composio', category: 'Bridge', status: 'available', kind: 'composio', detail: 'Optional bridge to other SaaS tools. Set COMPOSIO_API_KEY to enable.' },
+];
 
-/** Collections whose new items sort first; seed them in reverse so the original order holds. */
-const PREPEND = new Set<CollectionName>(['files', 'threads', 'tasks', 'feedback']);
-
-export async function seedIfEmpty(store: Store): Promise<boolean> {
-  const existing = await store.db.select({ id: projects.id }).from(projects).limit(1);
-  if (existing.length) {
-    // Older workspaces named the sample canvas like a real project. It is an example to explore.
-    const sample = await store.get('projects', 'new-project');
-    if (sample && sample.name === 'Untitled studio project') await store.apply([upsert('projects', { ...sample, name: 'Example canvas' })]);
-    return false;
-  }
-  await seed(store);
-  return true;
-}
-
-export async function seed(store: Store): Promise<void> {
-  for (const m of Object.values(MEMBERS)) {
-    await store.db.insert(members).values(m).onConflictDoNothing();
-  }
-  for (const [name, items] of Object.entries(SEED) as [CollectionName, { id: string }[]][]) {
-    const ordered = PREPEND.has(name) ? [...items].reverse() : items;
-    for (const item of ordered) await store.save(name, item);
-  }
-  for (const p of INITIAL_PROJECTS) {
-    await store.db
-      .insert(apiKeys)
-      .values({
-        id: `key-${p.id}`,
-        projectId: p.id,
-        label: 'Default reporting key',
-        key: `strata_${randomBytes(18).toString('hex')}`,
-        createdAt: new Date().toISOString(),
-      })
-      .onConflictDoNothing();
-  }
+/** Native connectors and the placeholder team exist on every install. Nothing else is premade. */
+export async function ensureConnectors(store: Store): Promise<void> {
+  const have = new Set((await store.all('connectors')).map((c) => c.id));
+  for (const c of CONNECTORS) if (!have.has(c.id)) await store.save('connectors', c);
+  for (const m of Object.values(MEMBERS)) await store.db.insert(members).values(m).onConflictDoNothing();
 }

@@ -4,8 +4,9 @@ import path from 'node:path';
 import { createApp, type CreateOptions } from '../server/app';
 import { settle } from '../server/context';
 import { setSyncRoots } from '../server/integrations/mirror';
+import { loadSample } from './fixtures/sample';
 
-export async function makeApp(opts: CreateOptions = {}) {
+export async function makeApp(opts: CreateOptions & { sample?: boolean } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'strata-test-'));
   const { app, ctx } = await createApp({
     ...opts,
@@ -22,6 +23,7 @@ export async function makeApp(opts: CreateOptions = {}) {
   });
   // Never pick up the real Google Drive or OneDrive folders of the machine running the tests.
   setSyncRoots(ctx, []);
+  if (opts.sample !== false) await loadSample(ctx.store, 'jaime');
   const json = async (method: string, url: string, body?: unknown) => {
     const res = await app.request(url, {
       method,
