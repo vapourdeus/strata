@@ -88,7 +88,7 @@ export function Welcome({
       <header className="h-14 px-6 flex items-center justify-between border-b border-hairline">
         <div className="flex items-center gap-2.5">
           <LogoMark />
-          <span className="text-[14px] font-semibold text-primary">Strata</span>
+          <span className="text-[14px] font-medium text-primary">Strata</span>
         </div>
         <div className="flex items-center gap-1.5" aria-label={`Step ${index + 1} of ${steps.length}`}>
           {steps.map((s, i) => (
@@ -306,7 +306,7 @@ function Page({ title, sub, children }: { title: string; sub: string; children: 
   return (
     <section className="space-y-5">
       <div>
-        <h1 className="text-[22px] font-semibold text-primary">{title}</h1>
+        <h1 className="text-[22px] font-medium text-primary">{title}</h1>
         <p className="text-[13.5px] text-secondary mt-1.5 leading-relaxed">{sub}</p>
       </div>
       {children}

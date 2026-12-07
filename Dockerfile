@@ -22,10 +22,16 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 COPY --from=build /app/dist ./dist
 COPY server ./server
+# The server imports shared code from src at runtime (types, models, plan, sample data).
 COPY src/types ./src/types
+COPY src/lib ./src/lib
 COPY src/data ./src/data
 COPY vendor ./vendor
 COPY tsconfig.json ./
+# Optional: the Claude and Codex CLIs, which the Claude subscription token and ChatGPT sign-in need.
+# Build with --build-arg AI_CLIS=true (or AI_CLIS=true in deploy/.env).
+ARG AI_CLIS=false
+RUN if [ "$AI_CLIS" = "true" ]; then npm install -g @anthropic-ai/claude-code @openai/codex && npm cache clean --force; fi
 RUN mkdir -p /app/data && chown -R node:node /app
 USER node
 VOLUME ["/app/data"]

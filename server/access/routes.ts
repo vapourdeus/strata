@@ -72,7 +72,7 @@ export function accessGuard(access: AccessService): MiddlewareHandler {
 
 const who = (c: Context) => c.get('who' as never) as Who;
 
-function requireOwner(c: Context): UserView | null {
+export function requireOwner(c: Context): UserView | null {
   const w = who(c);
   if (w.user?.role === 'owner') return w.user;
   // Before anyone has an account, the person at this computer sets things up.

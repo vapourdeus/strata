@@ -1,6 +1,10 @@
-import React, { useEffect, useState } from 'react';
-import { X, Check, Plug, RotateCcw, Trash2 } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { X, Check, Plug, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { ConnectorItem } from '../types/strata';
+import { api, post } from '../lib/api';
+import { confirmDialog } from '../lib/confirm';
+
+type ComposioApp = { slug: string; name: string; status: 'connected' | 'pending' | 'available' };
 
 interface ConnectorsModalProps {
   open: boolean;
@@ -10,6 +14,9 @@ interface ConnectorsModalProps {
   onAddMcpUrl: (url: string, token?: string) => void;
   onRefreshConnector?: (id: string) => void;
   onRemoveConnector?: (id: string) => void;
+  /** Save or remove the Composio API key; resolves with an error message, or nothing on success. */
+  onSaveComposioKey: (apiKey: string) => Promise<string | void>;
+  onRemoveComposioKey: () => Promise<void>;
 }
 
 export const ConnectorsModal: React.FC<ConnectorsModalProps> = ({
@@ -20,8 +27,54 @@ export const ConnectorsModal: React.FC<ConnectorsModalProps> = ({
   onAddMcpUrl,
   onRefreshConnector,
   onRemoveConnector,
+  onSaveComposioKey,
+  onRemoveComposioKey,
 }) => {
   const [mcpUrl, setMcpUrl] = useState('');
+  const [composioOpen, setComposioOpen] = useState(false);
+  const [composioKey, setComposioKey] = useState('');
+  const [composioBusy, setComposioBusy] = useState(false);
+  const [composioError, setComposioError] = useState<string | null>(null);
+  const [apps, setApps] = useState<ComposioApp[]>([]);
+  const [appsError, setAppsError] = useState<string | null>(null);
+  const [appBusy, setAppBusy] = useState<string | null>(null);
+  const composioOn = connectors.some((c) => c.kind === 'composio' && c.status === 'connected');
+
+  const loadApps = useCallback(() => {
+    api<{ apps: ComposioApp[]; error?: string }>('/api/connectors/composio/apps')
+      .then((r) => {
+        setApps(r.apps);
+        setAppsError(r.error ?? null);
+      })
+      .catch((e: Error) => setAppsError(e.message));
+  }, []);
+
+  // Load the apps when Composio is on, and again when you come back from a sign-in tab.
+  useEffect(() => {
+    if (!open || !composioOn) return;
+    loadApps();
+    window.addEventListener('focus', loadApps);
+    return () => window.removeEventListener('focus', loadApps);
+  }, [open, composioOn, loadApps]);
+
+  const appAction = async (app: ComposioApp) => {
+    setAppBusy(app.slug);
+    setAppsError(null);
+    try {
+      if (app.status === 'connected') {
+        if (!(await confirmDialog(`Disconnect ${app.name} from Composio?`, 'Disconnect'))) return;
+        await api(`/api/connectors/composio/apps/${app.slug}`, { method: 'DELETE' });
+      } else {
+        const { url } = await post<{ url: string }>(`/api/connectors/composio/apps/${app.slug}/connect`);
+        window.open(url, '_blank', 'noopener');
+      }
+      loadApps();
+    } catch (e) {
+      setAppsError((e as Error).message);
+    } finally {
+      setAppBusy(null);
+    }
+  };
   const [mcpToken, setMcpToken] = useState('');
 
   useEffect(() => {
@@ -54,7 +107,7 @@ export const ConnectorsModal: React.FC<ConnectorsModalProps> = ({
       >
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h2 className="text-[17px] font-semibold text-primary">Connectors</h2>
+            <h2 className="text-[17px] font-medium text-primary">Connectors</h2>
             <p className="text-[13px] text-secondary mt-1">
               Native built-in adapters for GitHub, Google Drive and SharePoint, open MCP servers for anything else, plus an optional Composio bridge.
             </p>
@@ -67,8 +120,12 @@ export const ConnectorsModal: React.FC<ConnectorsModalProps> = ({
         <div className="divide-y divide-hairline rounded-[12px] bg-surface border border-hairline overflow-hidden">
           {connectors.map((c) => {
             const connected = c.status === 'connected';
+            const composio = c.kind === 'composio';
+            // A key from .env is managed on the server, not here.
+            const composioFromEnv = composio && c.detail.includes('COMPOSIO_API_KEY');
             return (
-              <div key={c.id} className="p-4 flex items-center justify-between gap-4">
+              <div key={c.id} className="p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-4">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="text-[13.5px] font-medium text-primary">{c.name}</span>
@@ -98,8 +155,30 @@ export const ConnectorsModal: React.FC<ConnectorsModalProps> = ({
                     <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
                   </button>
                 )}
+                {composio && connected && !composioFromEnv && (
+                  <button
+                    onClick={() => void onRemoveComposioKey()}
+                    title="Remove Composio key"
+                    aria-label="Remove Composio key"
+                    className="w-8 h-8 rounded-[8px] text-muted hover:text-primary hover-surface flex items-center justify-center cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  </button>
+                )}
+                {composio && !connected ? (
+                  <button
+                    onClick={() => {
+                      setComposioOpen((v) => !v);
+                      setComposioError(null);
+                    }}
+                    className="h-8 px-3 rounded-[8px] text-[12px] font-medium shrink-0 flex items-center gap-1.5 cursor-pointer btn-primary"
+                  >
+                    <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    <span>Add</span>
+                  </button>
+                ) : (
                 <button
-                  onClick={() => onToggleConnector(c.id)}
+                  onClick={() => (composio ? undefined : onToggleConnector(c.id))}
                   className={`h-8 px-3 rounded-[8px] text-[12px] font-medium shrink-0 flex items-center gap-1.5 cursor-pointer transition-colors ${
                     connected
                       ? 'bg-subtle text-primary border border-hairline hover:border-strong'
@@ -109,11 +188,80 @@ export const ConnectorsModal: React.FC<ConnectorsModalProps> = ({
                   {connected && <Check className="w-3.5 h-3.5" strokeWidth={1.5} />}
                   <span>{connected ? 'Connected' : 'Connect'}</span>
                 </button>
+                )}
                 </div>
+              </div>
+              {composio && composioOpen && !connected && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!composioKey.trim()) return;
+                    setComposioBusy(true);
+                    const err = await onSaveComposioKey(composioKey.trim());
+                    setComposioBusy(false);
+                    if (err) setComposioError(err);
+                    else {
+                      setComposioKey('');
+                      setComposioOpen(false);
+                    }
+                  }}
+                  className="space-y-1.5"
+                >
+                  <div className="flex gap-2">
+                    <input
+                      autoFocus
+                      type="password"
+                      autoComplete="off"
+                      value={composioKey}
+                      onChange={(e) => setComposioKey(e.target.value)}
+                      placeholder="Composio API key"
+                      aria-label="Composio API key"
+                      className="flex-1 h-8 px-3 rounded-[8px] bg-canvas border border-hairline font-mono text-[12px] text-primary outline-none focus:border-strong"
+                    />
+                    <button type="submit" disabled={composioBusy || !composioKey.trim()} className="h-8 px-3 rounded-[8px] btn-primary text-[12px] font-medium cursor-pointer disabled:opacity-40">
+                      {composioBusy ? 'Checking' : 'Save'}
+                    </button>
+                  </div>
+                  <p className="text-[11.5px] text-muted">
+                    Find it in your Composio dashboard under Settings, API keys. Strata checks it with Composio before saving.
+                  </p>
+                  {composioError && <p className="text-[12px] text-secondary">{composioError}</p>}
+                </form>
+              )}
               </div>
             );
           })}
         </div>
+
+        {composioOn && (
+          <div className="p-4 rounded-[12px] bg-surface border border-hairline space-y-3">
+            <div>
+              <div className="text-[13px] font-medium text-primary">Apps through Composio</div>
+              <p className="text-[12px] text-secondary mt-0.5">Connect each app with its own sign-in page. Connections are shared by this workspace.</p>
+            </div>
+            {apps.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {apps.map((a) => (
+                  <div key={a.slug} className="h-11 px-3 rounded-[8px] bg-canvas border border-hairline flex items-center justify-between gap-2">
+                    <span className="text-[12.5px] text-primary truncate">{a.name}</span>
+                    <button
+                      onClick={() => void appAction(a)}
+                      disabled={appBusy === a.slug}
+                      className={`h-7 px-2.5 rounded-[6px] text-[11.5px] font-medium shrink-0 flex items-center gap-1 cursor-pointer disabled:opacity-40 ${
+                        a.status === 'connected' ? 'bg-subtle text-primary border border-hairline hover:border-strong' : 'btn-primary'
+                      }`}
+                    >
+                      {a.status === 'connected' && <Check className="w-3 h-3" strokeWidth={1.5} />}
+                      <span>{a.status === 'connected' ? 'Connected' : a.status === 'pending' ? 'Finish sign-in' : 'Connect'}</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {apps.length === 0 && !appsError && <p className="text-[12px] text-muted">Loading apps</p>}
+            {appsError && <p className="text-[12px] text-secondary">{appsError}</p>}
+          </div>
+        )}
 
         <form onSubmit={handleAddMcp} className="p-4 rounded-[12px] bg-surface border border-hairline space-y-2.5">
           <div className="flex items-center gap-2 text-[13px] font-medium text-primary">

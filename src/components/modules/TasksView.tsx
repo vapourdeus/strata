@@ -615,7 +615,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                   <span>·</span>
                   <span>{activeTask.milestone}</span>
                 </div>
-                <h2 className="text-[18px] font-semibold text-primary leading-snug">{activeTask.title}</h2>
+                <h2 className="text-[18px] font-medium text-primary leading-snug">{activeTask.title}</h2>
               </div>
               <button
                 type="button"
