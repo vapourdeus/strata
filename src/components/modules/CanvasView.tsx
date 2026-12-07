@@ -33,6 +33,7 @@ import {
   Unlink,
   Pencil,
 } from 'lucide-react';
+import { figmaCommand, fitView, stepZoom, zoomAt, type View } from '../../lib/keybinds';
 import {
   AgentModelId,
   AgentRunner,
@@ -96,6 +97,10 @@ interface CanvasViewProps {
   onTyping: () => void;
   onAddSuggestedCard: (messageId: string) => void;
   onDeleteNode: (id: string) => void;
+  /** Add a copy at x, y and return its id. */
+  onCopyNode: (node: CanvasNode, x: number, y: number) => string;
+  onUndo: () => void;
+  onRedo: () => void;
   onClearCanvas: () => void;
   onRestoreSampleCanvas: () => void;
   finalize: FinalizeApi;
@@ -376,6 +381,9 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
   onTyping,
   onAddSuggestedCard,
   onDeleteNode,
+  onCopyNode,
+  onUndo,
+  onRedo,
   cursors = [],
   onCursorMove,
 }) => {
@@ -682,8 +690,125 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
       setBriefChatInput('');
     });
 
+  // Figma-style tools and shortcuts.
+  const [tool, setTool] = useState<'move' | 'hand'>('move');
+  const [spaceHeld, setSpaceHeld] = useState(false);
+  const handMode = tool === 'hand' || spaceHeld;
+  const clipboardRef = useRef<CanvasNode | null>(null);
+
+  const applyView = (v: View) => {
+    setPan({ x: v.x, y: v.y });
+    setZoom(v.zoom);
+  };
+  const zoomTo = (next: number) => {
+    const r = surfaceRef.current?.getBoundingClientRect();
+    applyView(zoomAt({ ...pan, zoom }, next, (r?.width ?? 0) / 2, (r?.height ?? 0) / 2));
+  };
+  const fit = (list: CanvasNode[]) => {
+    const surface = surfaceRef.current;
+    if (!surface) return;
+    const rects = list.map((n) => {
+      const el = surface.querySelector<HTMLElement>(`[data-node-id="${n.id}"]`);
+      return { x: n.x, y: n.y, w: el?.offsetWidth ?? 290, h: el?.offsetHeight ?? 200 };
+    });
+    applyView(fitView(rects, surface.clientWidth, surface.clientHeight));
+  };
+
+  useEffect(() => {
+    const typing = (e: KeyboardEvent) =>
+      !!(e.target as HTMLElement).closest('input, textarea, select, [contenteditable]') || !!document.querySelector('dialog[open], .fixed.inset-0');
+    const onKey = (e: KeyboardEvent) => {
+      if (typing(e) || expandedId || editingNodeId) return;
+      if (e.code === 'Space') {
+        if ((e.target as HTMLElement).closest('button')) return;
+        e.preventDefault();
+        setSpaceHeld(true);
+        return;
+      }
+      const cmd = figmaCommand(e);
+      if (!cmd) return;
+      const node = nodes.find((n) => n.id === selectedId);
+      if (typeof cmd === 'object') {
+        if (!node) return;
+        onMoveNode(node.id, node.x + cmd.nudge[0], node.y + cmd.nudge[1]);
+      } else if (cmd === 'undo') onUndo();
+      else if (cmd === 'redo') onRedo();
+      else if (cmd === 'move' || cmd === 'hand') setTool(cmd);
+      else if (cmd === 'zoomIn') zoomTo(stepZoom(zoom, 1));
+      else if (cmd === 'zoomOut') zoomTo(stepZoom(zoom, -1));
+      else if (cmd === 'zoom100') zoomTo(1);
+      else if (cmd === 'zoomFit') fit(nodes);
+      else if (cmd === 'zoomSelection') fit(node ? [node] : nodes);
+      else if (cmd === 'text') setAddingCard(true);
+      else if (cmd === 'deselect') {
+        setSelectedId(null);
+        setLinkingFromId(null);
+        setTool('move');
+      } else if (cmd === 'next' || cmd === 'previous') {
+        if (!nodes.length) return;
+        const at = nodes.findIndex((n) => n.id === selectedId);
+        const to = nodes[at < 0 ? 0 : (at + (cmd === 'next' ? 1 : nodes.length - 1)) % nodes.length];
+        setSelectedId(to.id);
+        fit([to]);
+      } else if (cmd === 'paste') {
+        const copied = clipboardRef.current;
+        if (!copied) return;
+        clipboardRef.current = { ...copied, x: copied.x + 24, y: copied.y + 24 };
+        setSelectedId(onCopyNode(copied, copied.x + 24, copied.y + 24));
+      } else {
+        // The rest act on the selected card; leave the browser alone without one.
+        if (!node || (cmd === 'copy' && window.getSelection()?.toString())) return;
+        if (cmd === 'delete') {
+          onDeleteNode(node.id);
+          setSelectedId(null);
+        }
+        else if (cmd === 'comment') document.querySelector<HTMLElement>('[aria-label="Reply to card"]')?.focus();
+        else if (cmd === 'duplicate') setSelectedId(onCopyNode(node, node.x + 24, node.y + 24));
+        else {
+          clipboardRef.current = node;
+          if (cmd === 'cut') {
+            onDeleteNode(node.id);
+            setSelectedId(null);
+          }
+        }
+      }
+      e.preventDefault();
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setSpaceHeld(false);
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  });
+
+  // Wheel pans and Ctrl or Cmd plus wheel (or pinch) zooms at the pointer. Not React's onWheel:
+  // that listener is passive, so the browser would zoom the whole page.
+  useEffect(() => {
+    const surface = surfaceRef.current;
+    if (!surface) return;
+    const onWheel = (e: WheelEvent) => {
+      if ((e.target as HTMLElement).closest('[data-no-canvas-zoom], aside, form, textarea, input, [role="dialog"]')) return;
+      e.preventDefault();
+      if (e.ctrlKey || e.metaKey) {
+        const r = surface.getBoundingClientRect();
+        const factor = Math.exp(-Math.max(-50, Math.min(50, e.deltaY)) / 200);
+        applyView(zoomAt({ ...pan, zoom }, zoom * factor, e.clientX - r.left, e.clientY - r.top));
+      } else {
+        const [dx, dy] = e.shiftKey && !e.deltaX ? [e.deltaY, 0] : [e.deltaX, e.deltaY];
+        setPan((p) => ({ x: p.x - dx, y: p.y - dy }));
+      }
+    };
+    surface.addEventListener('wheel', onWheel, { passive: false });
+    return () => surface.removeEventListener('wheel', onWheel);
+  });
+
   const handleCanvasPointerDown = (e: React.PointerEvent) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 && e.button !== 1) return;
+    if (e.button === 1) e.preventDefault();
     setBoardMenuOpen(false);
     setIsPanning(true);
     panRef.current = {
@@ -696,7 +821,8 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent, node: CanvasNode) => {
-    if ((e.target as HTMLElement).closest('button, [data-selectable-text]')) return;
+    // With the hand tool or the middle button, dragging a card pans the canvas instead.
+    if (handMode || e.button !== 0 || (e.target as HTMLElement).closest('button, [data-selectable-text]')) return;
     e.stopPropagation();
 
     if (linkingFromId) {
@@ -761,12 +887,6 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
     setIsPanning(false);
   };
 
-  const handleWheel = (e: React.WheelEvent) => {
-    if ((e.target as HTMLElement).closest('[data-no-canvas-zoom], aside, form, textarea, input, [role="dialog"]')) return;
-    const factor = e.deltaY < 0 ? 1.07 : 0.93;
-    setZoom((z) => Math.min(1.6, Math.max(0.45, Number((z * factor).toFixed(2)))));
-  };
-
   const submitPrompt = async () => {
     if (!prompt.trim()) return;
     const text = prompt.trim();
@@ -802,20 +922,6 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
     e.preventDefault();
     sendRoom();
   };
-
-  // Delete or Backspace removes the selected card, unless you are typing somewhere.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!selectedId || (e.key !== 'Delete' && e.key !== 'Backspace')) return;
-      const el = e.target as HTMLElement | null;
-      if (el && (el.closest('input, textarea, select, [contenteditable="true"]'))) return;
-      e.preventDefault();
-      onDeleteNode(selectedId);
-      setSelectedId(null);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [selectedId, onDeleteNode]);
 
   const handleAddIdeaSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -873,8 +979,8 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
       {/* Main spatial dot-grid canvas (Obsidian-style pan & zoom) */}
       <div
         ref={surfaceRef}
-        className={`flex-1 h-full relative overflow-hidden canvas-dots select-none ${
-          isPanning ? 'cursor-grabbing' : 'cursor-grab'
+        className={`@container flex-1 h-full relative overflow-hidden canvas-dots select-none ${
+          isPanning ? 'cursor-grabbing' : handMode ? 'cursor-grab' : 'cursor-default'
         }`}
         style={{
           backgroundPosition: `${pan.x}px ${pan.y}px`,
@@ -884,7 +990,6 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerLeave={handlePointerUp}
-        onWheel={handleWheel}
       >
         {/* Top floating bar */}
         <div
@@ -1134,6 +1239,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
             <div
               key={node.id}
               data-guide="card"
+              data-node-id={node.id}
               style={{ transform: `translate(${node.x}px, ${node.y}px)` }}
               onPointerDown={(e) => handlePointerDown(e, node)}
               onClick={(e) => e.stopPropagation()}
@@ -1307,7 +1413,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
         >
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.max(0.45, Number((z - 0.1).toFixed(2))))}
+            onClick={() => zoomTo(stepZoom(zoom, -1))}
             className="w-6 h-6 rounded-[5px] hover-surface hover:text-primary cursor-pointer"
             title="Zoom out"
           >
@@ -1315,18 +1421,15 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => {
-              setPan({ x: 0, y: 0 });
-              setZoom(1);
-            }}
+            onClick={() => zoomTo(1)}
             className="px-1.5 h-6 rounded-[5px] hover-surface hover:text-primary cursor-pointer"
-            title="Reset pan and zoom"
+            title="Zoom to 100% (Shift+0)"
           >
             {Math.round(zoom * 100)}%
           </button>
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.min(1.6, Number((z + 0.1).toFixed(2))))}
+            onClick={() => zoomTo(stepZoom(zoom, 1))}
             className="w-6 h-6 rounded-[5px] hover-surface hover:text-primary cursor-pointer"
             title="Zoom in"
           >

@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { applyOps, diff, History } from './lib/history';
 import { AlertCircle, CheckCircle2, X } from 'lucide-react';
 import { INITIAL_CANVAS_EDGES, INITIAL_CANVAS_NODES, MEMBERS } from './data/mockData';
 import type {
   AgentModelId,
   CanvasBoard,
+  CanvasEdge,
   CanvasNode,
   CanvasNodeKind,
   Change,
@@ -200,7 +202,7 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === 'k' || e.key === '/')) {
         e.preventDefault();
         setCommandOpen((v) => !v);
       } else if (e.key === 'Escape') {
@@ -445,8 +447,30 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
     `T-${tasks.reduce((m, t) => Math.max(m, Number(t.id.match(/^T-(\d+)$/)?.[1] ?? 0)), 100) + 1}`;
 
   // Canvas handlers
+  // Canvas edits you make go through these so Ctrl/Cmd+Z can take them back.
+  const history = useRef(new History<CanvasNode, CanvasEdge>());
+  useEffect(() => history.current.clear(), [activeBoard?.id]);
+  const editNodes = (change: (prev: CanvasNode[]) => CanvasNode[], tag?: string) =>
+    setCanvasNodes((prev) => {
+      const next = change(prev);
+      history.current.record({ nodes: diff(prev, next) }, tag);
+      return next;
+    });
+  const editEdges = (change: (prev: CanvasEdge[]) => CanvasEdge[], tag?: string) =>
+    setCanvasEdges((prev) => {
+      const next = change(prev);
+      history.current.record({ edges: diff(prev, next) }, tag);
+      return next;
+    });
+  const stepHistory = (direction: 'undo' | 'redo') => {
+    const step = history.current[direction]();
+    if (!step) return showNotice(`Nothing to ${direction}`);
+    setCanvasNodes((prev) => applyOps(prev, step.nodes, direction));
+    setCanvasEdges((prev) => applyOps(prev, step.edges, direction));
+  };
+
   const handleMoveNode = (nodeId: string, x: number, y: number) => {
-    setCanvasNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, x, y } : n)));
+    editNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, x, y } : n)), `move:${nodeId}`);
   };
 
   const handleUpdateNode = (nodeId: string, patch: Partial<Pick<CanvasNode, 'title' | 'note'>>) => {
@@ -481,7 +505,7 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
     const count = projNodes.length;
     const milestone = activeProject.milestones[Math.min(count % 3, activeProject.milestones.length - 1)] ?? '';
     const spot = findOpenCanvasSpot(projNodes);
-    setCanvasNodes((prev) => [
+    editNodes((prev) => [
       ...prev,
       {
         id: `node-${Date.now()}`,
@@ -530,7 +554,7 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
 
   const handleConnectNodes = (fromId: string, toId: string) => {
     if (!activeBoard) return;
-    setCanvasEdges((prev) => {
+    editEdges((prev) => {
       if (prev.some((e) => e.boardId === activeBoard.id && e.from === fromId && e.to === toId)) return prev;
       return [...prev, { id: `ed-${Date.now()}`, projectId, boardId: activeBoard.id, from: fromId, to: toId }];
     });
@@ -590,7 +614,7 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
   };
 
   const handleDeleteEdge = (edgeId: string) => {
-    setCanvasEdges((prev) => prev.filter((e) => e.id !== edgeId));
+    editEdges((prev) => prev.filter((e) => e.id !== edgeId));
   };
 
   const handleCancelCanvasRun = async (target: { messageId?: string; nodeId?: string }) => {
@@ -622,8 +646,8 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
     const node = canvasNodes.find((n) => n.id === id);
     if (!node) return;
     const links = cols.edges.filter((e) => e.from === id || e.to === id);
-    setCanvasNodes((prev) => prev.filter((n) => n.id !== id));
-    setCanvasEdges((prev) => prev.filter((e) => e.from !== id && e.to !== id));
+    editNodes((prev) => prev.filter((n) => n.id !== id), `delete:${id}`);
+    editEdges((prev) => prev.filter((e) => e.from !== id && e.to !== id), `delete:${id}`);
     showNotice(`Deleted "${node.title.length > 40 ? `${node.title.slice(0, 40)}...` : node.title}"`, {
       label: 'Undo',
       run: () => {
@@ -637,8 +661,8 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
     if (!activeBoard) return;
     const gone = canvasNodes.filter((n) => n.boardId === activeBoard.id);
     const goneEdges = cols.edges.filter((e) => e.boardId === activeBoard.id);
-    setCanvasNodes((prev) => prev.filter((n) => n.boardId !== activeBoard.id));
-    setCanvasEdges((prev) => prev.filter((e) => e.boardId !== activeBoard.id));
+    editNodes((prev) => prev.filter((n) => n.boardId !== activeBoard.id), 'clear');
+    editEdges((prev) => prev.filter((e) => e.boardId !== activeBoard.id), 'clear');
     showNotice(`Cleared ${gone.length} cards`, {
       label: 'Undo',
       run: () => {
@@ -812,8 +836,6 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
         }
       } else if (row.kind === 'mcp') {
         await call(() => post<WithChanges>(`/api/connectors/${encodeURIComponent(id)}/refresh`, {}));
-      } else if (row.kind === 'composio') {
-        showNotice('Set COMPOSIO_API_KEY in .env and restart Strata to enable the Composio bridge');
       }
     } catch (e) {
       showNotice((e as Error).message);
@@ -1359,6 +1381,13 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
                 solo={(session?.mode ?? 'local') === 'local' || Object.keys(members).length < 2}
                 onAddSuggestedCard={handleAddSuggestedCard}
                 onDeleteNode={handleDeleteNode}
+                onCopyNode={(node, x, y) => {
+                  const id = `node-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+                  editNodes((prev) => [...prev, { ...node, id, projectId, boardId: activeBoard.id, x, y, votes: 1, comments: [] }]);
+                  return id;
+                }}
+                onUndo={() => stepHistory('undo')}
+                onRedo={() => stepHistory('redo')}
               />
             )}
 
@@ -1549,6 +1578,19 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
         onAddMcpUrl={(url, token) => void handleAddMcpUrl(url, token)}
         onRefreshConnector={(id) => void handleToggleConnector(id)}
         onRemoveConnector={(id) => void handleRemoveConnector(id)}
+        onSaveComposioKey={async (apiKey) => {
+          try {
+            await post('/api/connectors/composio/key', { apiKey });
+            await ws.reload();
+            showNotice('Composio connected');
+          } catch (e) {
+            return (e as Error).message;
+          }
+        }}
+        onRemoveComposioKey={async () => {
+          await call(() => api<WithChanges>('/api/connectors/composio/key', { method: 'DELETE' }));
+          await ws.reload();
+        }}
       />
 
       {resetOpen && activeProject && (
