@@ -44,7 +44,18 @@ What this sets up:
 - **Strata** in Public mode, with its database and files in the `strata-data` volume.
 - **Caddy** in front of it, which fetches and renews the HTTPS certificate for your domain automatically.
 
-Agents on a server cannot use the Claude, Codex or Gemini CLIs from your laptop. Add API keys in `deploy/.env` or paste them in **Setup guide** inside the app.
+Agents on a server cannot use the Claude, Codex or Gemini CLIs signed in on your laptop. Give them accounts as described next.
+
+## AI accounts on a server
+
+- **API keys** work out of the box: add them in `deploy/.env` (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`) or in the app's AI accounts settings.
+- **A Claude subscription token** (`claude setup-token`, run on your own computer) and **Sign in with ChatGPT** need the Claude and Codex CLIs inside the container. Set `AI_CLIS=true` in `deploy/.env` and rebuild:
+
+```bash
+docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build
+```
+
+Sign-ins and tokens are stored in the `strata-data` volume, so back it up and keep it private.
 
 ### Update
 
@@ -83,3 +94,18 @@ Mount a volume at `/app/data`, then follow the claim link from the logs.
 ## Quick Docker on one machine
 
 `docker compose up --build` in the repository root runs Strata in Team mode on `http://localhost:8787`, without HTTPS. It is handy on a home server or for a quick try. Use the deploy setup above for anything on the internet.
+
+```bash
+cp .env.example .env          # optional: API keys, SMTP_*, AI_CLIS=true
+docker compose up -d --build
+docker compose logs strata    # open the claim link it prints
+```
+
+From other machines on your network, set `STRATA_PUBLIC_URL=http://<this-machine>:8787` in `.env` first. Without HTTPS the app cannot be installed on phones, so prefer the Caddy setup or Tailscale beyond a home network.
+
+## Troubleshooting
+
+- **No claim link in the logs**: an owner already exists. Run `docker compose exec strata npm run reset-password -- <email>` to reset the owner's password.
+- **A Claude token or ChatGPT sign-in says the CLI is not installed**: rebuild with `AI_CLIS=true`.
+- **Invite emails do not arrive**: use the test send in the mail settings. Gmail and Outlook need an app password and may block new senders at first.
+- **Sign-in or links go to the wrong address**: `STRATA_PUBLIC_URL` must be exactly the address people open, including `https://`.

@@ -812,8 +812,6 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
         }
       } else if (row.kind === 'mcp') {
         await call(() => post<WithChanges>(`/api/connectors/${encodeURIComponent(id)}/refresh`, {}));
-      } else if (row.kind === 'composio') {
-        showNotice('Set COMPOSIO_API_KEY in .env and restart Strata to enable the Composio bridge');
       }
     } catch (e) {
       showNotice((e as Error).message);
@@ -1549,6 +1547,19 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
         onAddMcpUrl={(url, token) => void handleAddMcpUrl(url, token)}
         onRefreshConnector={(id) => void handleToggleConnector(id)}
         onRemoveConnector={(id) => void handleRemoveConnector(id)}
+        onSaveComposioKey={async (apiKey) => {
+          try {
+            await post('/api/connectors/composio/key', { apiKey });
+            await ws.reload();
+            showNotice('Composio connected');
+          } catch (e) {
+            return (e as Error).message;
+          }
+        }}
+        onRemoveComposioKey={async () => {
+          await call(() => api<WithChanges>('/api/connectors/composio/key', { method: 'DELETE' }));
+          await ws.reload();
+        }}
       />
 
       {resetOpen && activeProject && (
