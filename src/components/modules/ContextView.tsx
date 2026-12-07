@@ -325,7 +325,7 @@ export const ContextView: React.FC<ContextViewProps> = ({
               <div className="max-w-[680px] mx-auto space-y-6">
                 <div>
                   <div className="text-[12px] font-mono text-muted mb-1">{active.id}</div>
-                  <h1 className="text-[22px] font-semibold text-primary">{active.title}</h1>
+                  <h1 className="text-[22px] font-medium text-primary">{active.title}</h1>
                   <p className="text-[14px] text-secondary mt-2 leading-relaxed">{active.summary}</p>
                 </div>
 

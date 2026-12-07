@@ -13,10 +13,10 @@ export function EmptyWorkspace({ name, onNew, onImport, onExample }: { name: str
       <div className="w-full max-w-[440px] space-y-6">
         <div className="flex items-center gap-2.5">
           <LogoMark />
-          <span className="text-[14px] font-semibold text-primary">Strata</span>
+          <span className="text-[14px] font-medium text-primary">Strata</span>
         </div>
         <div>
-          <h1 className="text-[20px] font-semibold text-primary">{name ? `No projects yet, ${name.split(/\s+/)[0]}` : 'No projects yet'}</h1>
+          <h1 className="text-[20px] font-medium text-primary">{name ? `No projects yet, ${name.split(/\s+/)[0]}` : 'No projects yet'}</h1>
           <p className="text-[13px] text-secondary mt-1.5">Start one to get a canvas, an agent chat and a task board.</p>
         </div>
         <div className="space-y-2">
