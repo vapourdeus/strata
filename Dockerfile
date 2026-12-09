@@ -24,6 +24,7 @@ COPY --from=build /app/dist ./dist
 COPY server ./server
 COPY src/types ./src/types
 COPY src/data ./src/data
+COPY src/lib ./src/lib
 COPY vendor ./vendor
 COPY tsconfig.json ./
 RUN mkdir -p /app/data && chown -R node:node /app
