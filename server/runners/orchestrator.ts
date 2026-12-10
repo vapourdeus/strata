@@ -3,14 +3,17 @@ import { RUNNERS } from '../../src/data/mockData';
 import { MODEL_CATALOG, modelLabel } from '../../src/lib/models';
 import type { AuthService } from '../auth/oauth';
 import type { Config } from '../config';
+import type { Store } from '../db/store';
+import { recordRunEvent } from '../agents/timeline';
 import {
   prepareMultimodalPayload,
   readAttachmentBase64,
   type PreparedMultimodal,
   type ResolvedAttachment,
 } from '../files/attachments';
-import { streamLines, tidyCopy } from '../util';
+import { streamLines, tidyCopy, uid } from '../util';
 import { actingMember, limitEnds, providerOf, QUOTA_RE, type AccountPool, type AiAccount } from './accounts';
+import { estimateCostUsd, recordUsage } from './pricing';
 
 const CHAT_NO_TOOL_XML_RULE =
   'In chat mode you have no Bash, shell, or filesystem tools. Never emit <invoke>, <function_calls>, or raw tool-call XML. Answer directly using the provided context and attachments, and emit fenced ```strata-action JSON blocks when asked to make workspace changes.';
@@ -37,6 +40,10 @@ export interface RunRequest {
   reasoning?: ReasoningEffort;
   /** Optional explicit model ID picked by this user in the UI; overrides workspace-wide modelPrefs. */
   model?: string;
+  /** Optional project context for usage attribution. */
+  projectId?: string;
+  /** Optional task context for usage attribution and run timeline recording. */
+  taskId?: string;
   /** Resolved file/media attachments to deliver natively (or via bounded text/PDF extraction). */
   attachments?: ResolvedAttachment[];
 }
@@ -61,6 +68,15 @@ export interface RunResult {
   accountId?: string;
   /** Set when a task run had to fall back from auto mode to full permissions. */
   permissionNotice?: string;
+  /** Captured token usage, estimated cost, and duration for this run. */
+  usage?: {
+    inputTokens: number;
+    outputTokens: number;
+    estimated: boolean;
+    costUsd: number;
+    durationMs: number;
+    model: string;
+  };
 }
 
 type FetchFn = typeof fetch;
@@ -127,7 +143,7 @@ export function buildGeminiParts(prepared: PreparedMultimodal): Array<Record<str
 }
 
 /** Parse one line of `claude -p --output-format stream-json` output. */
-export function parseClaudeLine(line: string): { delta?: string; final?: string; error?: string } {
+export function parseClaudeLine(line: string): { delta?: string; final?: string; error?: string; usage?: { inputTokens: number; outputTokens: number } } {
   let ev: Record<string, unknown>;
   try {
     ev = JSON.parse(line);
@@ -140,19 +156,33 @@ export function parseClaudeLine(line: string): { delta?: string; final?: string;
     return {};
   }
   if (ev.type === 'result') {
-    if (ev.is_error) return { error: String(ev.result ?? 'Claude returned an error') };
-    return { final: typeof ev.result === 'string' ? ev.result : undefined };
+    const u = ev.usage as { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number } | undefined;
+    const usage =
+      u && (typeof u.input_tokens === 'number' || typeof u.output_tokens === 'number')
+        ? {
+            inputTokens: (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0),
+            outputTokens: u.output_tokens ?? 0,
+          }
+        : undefined;
+    if (ev.is_error) return { error: String(ev.result ?? 'Claude returned an error'), ...(usage ? { usage } : {}) };
+    return { final: typeof ev.result === 'string' ? ev.result : undefined, ...(usage ? { usage } : {}) };
   }
   return {};
 }
 
 /** Parse one line of `codex exec --json` output (handles both current and older event shapes). */
-export function parseCodexLine(line: string): { delta?: string; final?: string; error?: string } {
+export function parseCodexLine(line: string): { delta?: string; final?: string; error?: string; usage?: { inputTokens: number; outputTokens: number } } {
   let ev: Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
   try {
     ev = JSON.parse(line);
   } catch {
     return {};
+  }
+  if (ev.type === 'turn.completed' && ev.usage) {
+    const u = ev.usage as { input_tokens?: number; output_tokens?: number };
+    if (typeof u.input_tokens === 'number' || typeof u.output_tokens === 'number') {
+      return { usage: { inputTokens: u.input_tokens ?? 0, outputTokens: u.output_tokens ?? 0 } };
+    }
   }
   const item = ev.item;
   if (ev.type === 'item.completed' && item?.type === 'agent_message' && typeof item.text === 'string') return { final: item.text };
@@ -195,7 +225,8 @@ export class Orchestrator {
     private prefs: () => Promise<Partial<Record<AgentModelId, string>>> = async () => ({}),
     private accounts?: AccountPool,
     /** Reasoning effort picked per provider in the model picker, keyed by runner id. */
-    private reasoningPrefs: () => Promise<Partial<Record<AgentModelId, ReasoningEffort>>> = async () => ({})
+    private reasoningPrefs: () => Promise<Partial<Record<AgentModelId, ReasoningEffort>>> = async () => ({}),
+    private store?: Store
   ) {}
 
   private async reasoning(id: AgentModelId, override?: ReasoningEffort): Promise<ReasoningEffort> {
@@ -361,6 +392,8 @@ export class Orchestrator {
   }
 
   async run(req: RunRequest): Promise<RunResult> {
+    const startedAt = Date.now();
+    const runId = uid('run');
     const effectiveSystem =
       req.mode === 'chat'
         ? req.system
@@ -370,6 +403,63 @@ export class Orchestrator {
     const effectiveReq: RunRequest = { ...req, system: effectiveSystem };
     const fullPrompt = effectiveSystem ? `${effectiveSystem}\n\n---\n\n${req.prompt}` : req.prompt;
     const provider = providerOf(req.runnerId);
+    const resolvedModel = (await this.model(req.runnerId, 'api', req.model)) || req.runnerId;
+    const memberId = req.memberId ?? actingMember.getStore();
+    if (req.taskId && this.store) {
+      await recordRunEvent(this.store, req.taskId, {
+        kind: 'started',
+        runId,
+        runnerId: req.runnerId,
+        model: resolvedModel,
+        summary: `Started ${req.mode === 'task' ? 'task' : 'chat'} run with ${modelLabel(resolvedModel)}`,
+      }).catch(() => undefined);
+    }
+
+    const recordCompletion = async (opts: {
+      finalText: string;
+      backend: Backend;
+      accountId?: string;
+      reported?: { inputTokens: number; outputTokens: number };
+      ok: boolean;
+      simulated?: boolean;
+      error?: string;
+    }) => {
+      const durationMs = Math.max(0, Date.now() - startedAt);
+      const estimated = !opts.reported;
+      const inputTokens = opts.reported ? opts.reported.inputTokens : Math.ceil(fullPrompt.length / 4);
+      const outputTokens = opts.reported ? opts.reported.outputTokens : Math.ceil(opts.finalText.length / 4);
+      const costUsd = estimateCostUsd(resolvedModel, inputTokens, outputTokens);
+      if (this.store) {
+        await recordUsage(this.store, {
+          projectId: req.projectId,
+          taskId: req.taskId,
+          runnerId: req.runnerId,
+          model: resolvedModel,
+          backend: opts.backend,
+          accountId: opts.accountId,
+          memberId,
+          inputTokens,
+          outputTokens,
+          estimated,
+          costUsd,
+          durationMs,
+          ok: opts.ok,
+          ...(opts.simulated ? { simulated: true } : {}),
+        }).catch(() => undefined);
+        if (req.taskId) {
+          await recordRunEvent(this.store, req.taskId, {
+            kind: opts.error ? 'error' : 'finished',
+            runId,
+            runnerId: req.runnerId,
+            model: resolvedModel,
+            durationMs,
+            summary: opts.error ? `Run failed: ${opts.error.slice(0, 180)}` : `Completed run (${inputTokens + outputTokens} tokens)`,
+          }).catch(() => undefined);
+        }
+      }
+      return { inputTokens, outputTokens, estimated, costUsd, durationMs, model: resolvedModel };
+    };
+
     const attempts = await this.attempts(req.runnerId, req.memberId, req.accountId);
     let text = '';
     const push = (d: string) => {
@@ -379,26 +469,49 @@ export class Orchestrator {
     };
     let lastError = '';
     for (let i = 0; i < attempts.length; i++) {
-      if (req.signal?.aborted) return { text: tidyCopy(text.trim()), backend: attempts[i].backend, error: 'Cancelled' };
+      if (req.signal?.aborted) {
+        const cleaned = tidyCopy(text.trim());
+        const usage = await recordCompletion({ finalText: cleaned, backend: attempts[i].backend, accountId: attempts[i].accountId, ok: false, error: 'Cancelled' });
+        return { text: cleaned, backend: attempts[i].backend, error: 'Cancelled', usage };
+      }
       const at = attempts[i];
       let error: string | undefined;
       try {
         const res = await this.dispatch(at, effectiveReq, fullPrompt, push);
-        if (req.signal?.aborted) return { text: tidyCopy(text.trim()), backend: at.backend, error: 'Cancelled' };
+        if (req.signal?.aborted) {
+          const cleaned = tidyCopy(text.trim());
+          const usage = await recordCompletion({ finalText: cleaned, backend: at.backend, accountId: at.accountId, reported: res.usage, ok: false, error: 'Cancelled' });
+          return { text: cleaned, backend: at.backend, error: 'Cancelled', usage };
+        }
         if (res.error && !text && !res.final) error = res.error;
         else {
           if (res.final && !text) push(res.final);
           else if (res.final && res.final.length > text.length) text = res.final;
-          return {
-            text: tidyCopy(text.trim()),
+          const cleaned = tidyCopy(text.trim());
+          const simulated = at.backend === 'local';
+          const usage = await recordCompletion({
+            finalText: cleaned,
             backend: at.backend,
-            ...(at.backend === 'local' ? { simulated: true } : {}),
+            accountId: at.accountId,
+            reported: res.usage,
+            ok: true,
+            simulated,
+          });
+          return {
+            text: cleaned,
+            backend: at.backend,
+            ...(simulated ? { simulated: true } : {}),
             ...(at.accountId ? { accountId: at.accountId } : {}),
             ...(res.permissionNotice ? { permissionNotice: res.permissionNotice } : {}),
+            usage,
           };
         }
       } catch (e) {
-        if (req.signal?.aborted) return { text: tidyCopy(text.trim()), backend: at.backend, error: 'Cancelled' };
+        if (req.signal?.aborted) {
+          const cleaned = tidyCopy(text.trim());
+          const usage = await recordCompletion({ finalText: cleaned, backend: at.backend, accountId: at.accountId, ok: false, error: 'Cancelled' });
+          return { text: cleaned, backend: at.backend, error: 'Cancelled', usage };
+        }
         error = (e as Error).message;
       }
       lastError = error ?? 'failed';
@@ -406,12 +519,18 @@ export class Orchestrator {
       if (QUOTA_RE.test(lastError) && at.backend !== 'local') await this.accounts?.markLimited(at.accountId, provider, limitEnds(lastError));
       if (text || !QUOTA_RE.test(lastError)) break;
     }
-    if (req.signal?.aborted) return { text: tidyCopy(text.trim()), backend: 'local', error: 'Cancelled' };
+    if (req.signal?.aborted) {
+      const cleaned = tidyCopy(text.trim());
+      const usage = await recordCompletion({ finalText: cleaned, backend: 'local', ok: false, simulated: true, error: 'Cancelled' });
+      return { text: cleaned, backend: 'local', error: 'Cancelled', usage };
+    }
     // Never leave the user without an answer: fall back to the local runner.
     const fallback = this.local(req);
     const note = `${req.model ? modelLabel(req.model) : (RUNNERS[req.runnerId]?.name ?? 'Agent')} could not be reached (${lastError.slice(0, 160)}). Local fallback answer:\n\n`;
     if (!text) push(note + fallback);
-    return { text: tidyCopy(text.trim()), backend: 'local', simulated: true, error: lastError };
+    const cleaned = tidyCopy(text.trim());
+    const usage = await recordCompletion({ finalText: cleaned, backend: 'local', ok: false, simulated: true, error: lastError });
+    return { text: cleaned, backend: 'local', simulated: true, error: lastError, usage };
   }
 
   private async dispatch(
@@ -419,7 +538,7 @@ export class Orchestrator {
     req: RunRequest,
     fullPrompt: string,
     push: (d: string) => void
-  ): Promise<{ final?: string; error?: string; permissionNotice?: string }> {
+  ): Promise<{ final?: string; error?: string; permissionNotice?: string; usage?: { inputTokens: number; outputTokens: number } }> {
     switch (at.backend) {
       case 'claude-cli':
         return this.claudeCli(req, fullPrompt, push, at.env);
@@ -464,6 +583,7 @@ export class Orchestrator {
       }
       let final: string | undefined;
       let error: string | undefined;
+      let usage: { inputTokens: number; outputTokens: number } | undefined;
       let streamed = false;
       const out = await streamLines('claude', args, {
         env,
@@ -478,15 +598,16 @@ export class Orchestrator {
           }
           if (r.final) final = r.final;
           if (r.error) error = r.error;
+          if (r.usage) usage = r.usage;
         },
       });
       if (out.code !== 0 && !final) error = error ?? (out.stderr.trim().slice(0, 300) || `claude exited with ${out.code}`);
-      return { final, error, code: out.code, streamed };
+      return { final, error, usage, code: out.code, streamed };
     };
 
     if (req.mode !== 'task') {
       const r = await runOnce('auto');
-      return { final: r.final, error: r.error };
+      return { final: r.final, error: r.error, ...(r.usage ? { usage: r.usage } : {}) };
     }
 
     // Task mode: try `--permission-mode auto` first; if the CLI rejects it, fall back to bypassPermissions with a clear notice.
@@ -498,10 +619,10 @@ export class Orchestrator {
       !!first.error &&
       /auto|permission[- ]mode|invalid|unknown|not available|unsupported|unrecognized/i.test(first.error);
     if (!autoRejected) {
-      return { final: first.final, error: first.error };
+      return { final: first.final, error: first.error, ...(first.usage ? { usage: first.usage } : {}) };
     }
     const fallback = await runOnce('bypassPermissions');
-    return { final: fallback.final, error: fallback.error, permissionNotice: FULL_PERMS_NOTICE };
+    return { final: fallback.final, error: fallback.error, ...(fallback.usage ? { usage: fallback.usage } : {}), permissionNotice: FULL_PERMS_NOTICE };
   }
 
   private async codexCli(req: RunRequest, prompt: string, push: (d: string) => void, env?: Record<string, string>) {
@@ -529,6 +650,7 @@ export class Orchestrator {
     args.push('-');
     let final: string | undefined;
     let error: string | undefined;
+    let usage: { inputTokens: number; outputTokens: number } | undefined;
     const out = await streamLines('codex', args, {
       env,
       cwd: req.cwd,
@@ -539,10 +661,11 @@ export class Orchestrator {
         if (r.delta) push(r.delta);
         if (r.final) final = final ? `${final}\n\n${r.final}` : r.final;
         if (r.error) error = r.error;
+        if (r.usage) usage = r.usage;
       },
     });
     if (out.code !== 0 && !final) error = error ?? (out.stderr.trim().slice(0, 300) || `codex exited with ${out.code}`);
-    return { final, error, ...(permissionNotice ? { permissionNotice } : {}) };
+    return { final, error, ...(usage ? { usage } : {}), ...(permissionNotice ? { permissionNotice } : {}) };
   }
 
   private async geminiCli(req: RunRequest, prompt: string, push: (d: string) => void) {
@@ -578,15 +701,26 @@ export class Orchestrator {
       }),
     });
     if (!res.ok) return { error: `Anthropic API ${res.status}: ${(await res.text()).slice(0, 200)}` };
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let sawUsage = false;
     for await (const data of sse(res)) {
       try {
         const ev = JSON.parse(data);
+        if (ev.type === 'message_start' && ev.message?.usage) {
+          inputTokens += ev.message.usage.input_tokens ?? 0;
+          sawUsage = true;
+        }
+        if (ev.type === 'message_delta' && ev.usage) {
+          outputTokens = ev.usage.output_tokens ?? outputTokens;
+          sawUsage = true;
+        }
         if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') push(ev.delta.text);
       } catch {
         /* keep-alive lines */
       }
     }
-    return {};
+    return sawUsage ? { usage: { inputTokens, outputTokens } } : {};
   }
 
   private async openaiApi(req: RunRequest, push: (d: string) => void, keyOverride?: string) {
@@ -606,15 +740,20 @@ export class Orchestrator {
       }),
     });
     if (!res.ok) return { error: `OpenAI API ${res.status}: ${(await res.text()).slice(0, 200)}` };
+    let usage: { inputTokens: number; outputTokens: number } | undefined;
     for await (const data of sse(res)) {
       try {
         const ev = JSON.parse(data);
         if (ev.type === 'response.output_text.delta' && typeof ev.delta === 'string') push(ev.delta);
+        if (ev.type === 'response.completed' && ev.response?.usage) {
+          const u = ev.response.usage as { input_tokens?: number; output_tokens?: number };
+          usage = { inputTokens: u.input_tokens ?? 0, outputTokens: u.output_tokens ?? 0 };
+        }
       } catch {
         /* ignore */
       }
     }
-    return {};
+    return usage ? { usage } : {};
   }
 
   private async geminiApi(req: RunRequest, push: (d: string) => void, keyOverride?: string) {
@@ -637,15 +776,22 @@ export class Orchestrator {
       }
     );
     if (!res.ok) return { error: `Gemini API ${res.status}: ${(await res.text()).slice(0, 200)}` };
+    let usage: { inputTokens: number; outputTokens: number } | undefined;
     for await (const data of sse(res)) {
       try {
         const ev = JSON.parse(data);
         const t = ev.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text ?? '').join('');
         if (t) push(t);
+        if (ev.usageMetadata) {
+          usage = {
+            inputTokens: ev.usageMetadata.promptTokenCount ?? 0,
+            outputTokens: ev.usageMetadata.candidatesTokenCount ?? 0,
+          };
+        }
       } catch {
         /* ignore */
       }
     }
-    return {};
+    return usage ? { usage } : {};
   }
 }

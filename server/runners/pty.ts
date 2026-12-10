@@ -140,6 +140,130 @@ while True:
         os.write(fd, data)
 `;
 
+const POSIX_INTERACTIVE_PTY_PY = `import os, pty, select, signal, struct, sys, fcntl, termios, re
+
+master_fd, slave_fd = pty.openpty()
+pid = os.fork()
+if pid == 0:
+    os.close(master_fd)
+    os.setsid()
+    try:
+        fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
+    except Exception:
+        pass
+    os.dup2(slave_fd, 0)
+    os.dup2(slave_fd, 1)
+    os.dup2(slave_fd, 2)
+    if slave_fd > 2:
+        os.close(slave_fd)
+    os.execvp(sys.argv[1], sys.argv[1:])
+
+os.close(slave_fd)
+
+def set_size(cols, rows):
+    try:
+        fcntl.ioctl(master_fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        os.kill(pid, signal.SIGWINCH)
+    except Exception:
+        pass
+
+def handle_term(signum, frame):
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except Exception:
+        pass
+    raise SystemExit(0)
+
+signal.signal(signal.SIGTERM, handle_term)
+set_size(80, 24)
+
+RESIZE_RE = re.compile(rb"\\x1b\\]9999;resize;(\\d+);(\\d+)\\x07")
+pending = b""
+
+def write_all(fd, data):
+    mv = memoryview(data)
+    while mv:
+        n = os.write(fd, mv)
+        mv = mv[n:]
+
+try:
+    while True:
+        r, _, _ = select.select([master_fd, 0], [], [], 0.2)
+        if master_fd in r:
+            try:
+                data = os.read(master_fd, 4096)
+                if not data:
+                    break
+                write_all(1, data)
+            except OSError:
+                break
+        if 0 in r:
+            data = os.read(0, 4096)
+            if not data:
+                break
+            buf = pending + data
+            pending = b""
+            pos = 0
+            for m in RESIZE_RE.finditer(buf):
+                if m.start() > pos:
+                    write_all(master_fd, buf[pos:m.start()])
+                set_size(int(m.group(1)), int(m.group(2)))
+                pos = m.end()
+            tail = buf[pos:]
+            idx = tail.rfind(b"\\x1b]9999;")
+            if idx != -1 and b"\\x07" not in tail[idx:]:
+                if idx > 0:
+                    write_all(master_fd, tail[:idx])
+                pending = tail[idx:]
+            elif tail:
+                write_all(master_fd, tail)
+        try:
+            wpid, status = os.waitpid(pid, os.WNOHANG)
+            if wpid == pid:
+                sys.exit(os.waitstatus_to_exitcode(status))
+        except ChildProcessError:
+            break
+finally:
+    try:
+        os.close(master_fd)
+    except Exception:
+        pass
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except Exception:
+        pass
+    try:
+        _, status = os.waitpid(pid, 0)
+        sys.exit(os.waitstatus_to_exitcode(status))
+    except Exception:
+        pass
+`;
+
+export const PTY_RESIZE_MIN_COLS = 10;
+export const PTY_RESIZE_MAX_COLS = 500;
+export const PTY_RESIZE_MIN_ROWS = 4;
+export const PTY_RESIZE_MAX_ROWS = 200;
+
+export function clampPtySize(cols: number, rows: number): { cols: number; rows: number } {
+  const c = Math.max(PTY_RESIZE_MIN_COLS, Math.min(PTY_RESIZE_MAX_COLS, Math.floor(Number.isFinite(cols) ? cols : 80)));
+  const r = Math.max(PTY_RESIZE_MIN_ROWS, Math.min(PTY_RESIZE_MAX_ROWS, Math.floor(Number.isFinite(rows) ? rows : 24)));
+  return { cols: c, rows: r };
+}
+
+export function encodePtyResize(cols: number, rows: number): string {
+  const { cols: c, rows: r } = clampPtySize(cols, rows);
+  return `\x1b]9999;resize;${c};${r}\x07`;
+}
+
+export function parsePtyResizeControl(input: string): { text: string; resizes: { cols: number; rows: number }[] } {
+  const resizes: { cols: number; rows: number }[] = [];
+  const text = input.replace(/\x1b\]9999;resize;(\d+);(\d+)\x07/g, (_, c, r) => {
+    resizes.push(clampPtySize(Number(c), Number(r)));
+    return '';
+  });
+  return { text, resizes };
+}
+
 function ensureWinHelperScript(): string {
   const file = path.join(os.tmpdir(), 'strata-conpty-v1.ps1');
   if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== WIN_CONPTY_PS1) {
@@ -175,6 +299,33 @@ export function spawnInPty(bin: string, args: string[], env: NodeJS.ProcessEnv =
   }
   return spawn('python3', ['-u', '-c', POSIX_PTY_PY, bin, ...args], {
     env,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+}
+
+/** Spawn an interactive resizable shell PTY with cwd support (POSIX python3 pty.openpty + TIOCSWINSZ, Windows ConPTY fallback). */
+export function spawnInteractivePty(
+  bin: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv = process.env
+): ChildProcess {
+  if (process.platform === 'win32') {
+    const script = ensureWinHelperScript();
+    const resolved = resolveWindowsExe(bin);
+    const quote = (s: string) => (/\s/.test(s) ? `"${s}"` : s);
+    const cmdLine = [quote(resolved), ...args.map(quote)].join(' ');
+    return spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-CmdLine', cmdLine], {
+      cwd,
+      env,
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+  }
+  return spawn('python3', ['-u', '-c', POSIX_INTERACTIVE_PTY_PY, bin, ...args], {
+    cwd,
+    env,
+    detached: true,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
 }

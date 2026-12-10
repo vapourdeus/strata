@@ -175,15 +175,27 @@ export const ProviderRow: React.FC<{
             <span>Connected</span>
           </button>
         ) : (
-          <button
-            type="button"
-            aria-label={`${label} for ${name}`}
-            onClick={() => (needsSecret ? setKeyOpen((v) => !v) : void act(() => onConnect(providerKey)))}
-            disabled={busy || (needsSecret && secretOnly)}
-            className="h-8 px-3.5 rounded-[8px] text-[12px] font-medium shrink-0 flex items-center gap-1.5 cursor-pointer btn-primary disabled:opacity-40"
-          >
-            <span>{busy ? 'Connecting' : needsSecret && secretOnly ? 'Needs OAuth app' : label}</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {canCli && !secretOnly && (
+              <button
+                type="button"
+                onClick={() => setKeyOpen((v) => !v)}
+                disabled={busy}
+                className="h-8 px-2.5 rounded-[8px] text-[12px] text-secondary hover:text-primary border border-hairline hover:border-strong cursor-pointer disabled:opacity-40"
+              >
+                {supportsSub ? 'OAuth / API key' : 'API key'}
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label={`${label} for ${name}`}
+              onClick={() => (needsSecret ? setKeyOpen((v) => !v) : void act(() => onConnect(providerKey)))}
+              disabled={busy || (needsSecret && secretOnly)}
+              className="h-8 px-3.5 rounded-[8px] text-[12px] font-medium shrink-0 flex items-center gap-1.5 cursor-pointer btn-primary disabled:opacity-40"
+            >
+              <span>{busy ? 'Connecting' : needsSecret && secretOnly ? 'Needs OAuth app' : label}</span>
+            </button>
+          </div>
         )}
       </div>
       {keyOpen && !secretOnly && (
@@ -389,7 +401,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 />
               </svg>
             </div>
-            <span className="text-[14px] font-semibold text-primary">Strata setup</span>
+            <span className="text-[14px] font-medium text-primary">Strata setup</span>
             <span className="text-[12px] text-muted">· Step {step} of 3</span>
           </div>
 
@@ -407,7 +419,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           {step === 1 && (
             <div className="space-y-4">
               <div>
-                <h2 className="text-[18px] font-semibold text-primary">Connect your AI accounts</h2>
+                <h2 className="text-[18px] font-medium text-primary">Connect your AI accounts</h2>
                 <p className="text-[13px] text-secondary mt-1 leading-relaxed">
                   Strata detects signed-in Claude, Codex and Gemini CLIs on your computer, or lets you sign in directly with a Claude or ChatGPT subscription or API key. You can manage multiple accounts later in Settings.
                 </p>
@@ -444,7 +456,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           {step === 2 && (
             <div className="space-y-4">
               <div>
-                <h2 className="text-[18px] font-semibold text-primary">Connect repos and cloud files</h2>
+                <h2 className="text-[18px] font-medium text-primary">Connect repos and cloud files</h2>
                 <p className="text-[13px] text-secondary mt-1 leading-relaxed">
                   Link GitHub for pull requests and direct merges, and mirror a Google Drive or SharePoint folder into your Files tab. You can change these anytime in Connectors.
                 </p>
@@ -486,7 +498,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           {step === 3 && (
             <div className="space-y-4">
               <div>
-                <h2 className="text-[18px] font-semibold text-primary">How do you want to start?</h2>
+                <h2 className="text-[18px] font-medium text-primary">How do you want to start?</h2>
                 <p className="text-[13px] text-secondary mt-1 leading-relaxed">
                   Pick a starting point. The question mark at the bottom of the sidebar opens a guided walkthrough any time.
                 </p>

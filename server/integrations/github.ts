@@ -251,4 +251,79 @@ export class GitHubClient {
       url: p.html_url,
     };
   }
+
+  async listIssues(
+    owner: string,
+    repo: string,
+    opts: { state?: 'open' | 'closed' | 'all'; labels?: string } = {}
+  ): Promise<{ number: number; title: string; body: string; state: 'open' | 'closed'; url: string; labels: string[] }[]> {
+    const params = new URLSearchParams({ state: opts.state ?? 'all', per_page: '100' });
+    if (opts.labels) params.set('labels', opts.labels);
+    const list = await this.call<
+      {
+        number: number;
+        title: string;
+        body?: string | null;
+        state: string;
+        html_url: string;
+        pull_request?: unknown;
+        labels?: { name?: string }[];
+      }[]
+    >(`/repos/${owner}/${repo}/issues?${params.toString()}`);
+    return list
+      .filter((i) => !i.pull_request)
+      .map((i) => ({
+        number: i.number,
+        title: i.title,
+        body: (i.body ?? '').trim(),
+        state: i.state === 'closed' ? 'closed' : 'open',
+        url: i.html_url,
+        labels: (i.labels ?? []).map((l) => l.name ?? '').filter(Boolean),
+      }));
+  }
+
+  async createIssue(
+    owner: string,
+    repo: string,
+    title: string,
+    body?: string,
+    labels?: string[]
+  ): Promise<{ number: number; title: string; body: string; state: 'open' | 'closed'; url: string }> {
+    const i = await this.call<{ number: number; title: string; body?: string | null; state: string; html_url: string }>(
+      `/repos/${owner}/${repo}/issues`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ title, ...(body ? { body } : {}), ...(labels?.length ? { labels } : {}) }),
+      }
+    );
+    return {
+      number: i.number,
+      title: i.title,
+      body: (i.body ?? '').trim(),
+      state: i.state === 'closed' ? 'closed' : 'open',
+      url: i.html_url,
+    };
+  }
+
+  async updateIssue(
+    owner: string,
+    repo: string,
+    number: number,
+    patch: { state?: 'open' | 'closed'; title?: string; body?: string }
+  ): Promise<{ number: number; title: string; body: string; state: 'open' | 'closed'; url: string }> {
+    const i = await this.call<{ number: number; title: string; body?: string | null; state: string; html_url: string }>(
+      `/repos/${owner}/${repo}/issues/${number}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      }
+    );
+    return {
+      number: i.number,
+      title: i.title,
+      body: (i.body ?? '').trim(),
+      state: i.state === 'closed' ? 'closed' : 'open',
+      url: i.html_url,
+    };
+  }
 }

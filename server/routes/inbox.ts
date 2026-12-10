@@ -412,6 +412,9 @@ export function inboxRoutes(ctx: AppContext) {
           })
           .passthrough()
           .optional(),
+        emailDigest: z.enum(['off', 'immediate', 'daily']).optional(),
+        digestHourUtc: z.number().int().min(0).max(23).optional(),
+        slackChannel: z.string().max(120).optional(),
       })
       .passthrough()
       .safeParse(await json(c));
@@ -422,6 +425,9 @@ export function inboxRoutes(ctx: AppContext) {
       ...cur,
       ...(body.data.askBeforeResume ? { askBeforeResume: body.data.askBeforeResume } : {}),
       ...(body.data.autoAnswer ? { autoAnswer: { ...cur.autoAnswer, ...body.data.autoAnswer } } : {}),
+      ...(body.data.emailDigest !== undefined ? { emailDigest: body.data.emailDigest } : {}),
+      ...(body.data.digestHourUtc !== undefined ? { digestHourUtc: body.data.digestHourUtc } : {}),
+      ...(body.data.slackChannel !== undefined ? { slackChannel: body.data.slackChannel } : {}),
     };
     await ctx.store.setSetting(`inboxPrefs:${me}`, prefs);
     return c.json({ prefs });

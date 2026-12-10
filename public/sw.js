@@ -3,7 +3,8 @@
  * keeps the app shell loading on a flaky connection. It never caches the API, files or sockets:
  * workspace data always comes live from the server.
  */
-const CACHE = 'strata-shell-v1';
+// v2 drops v1 caches, which could hold index.html stored under a missing asset's name.
+const CACHE = 'strata-shell-v2';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((c) => c.addAll(['/', '/manifest.webmanifest', '/icons/icon-192.png'])).then(() => self.skipWaiting()));

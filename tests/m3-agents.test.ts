@@ -83,7 +83,7 @@ describe('agent threads', () => {
     const last = th.messages.at(-1);
     expect(th.messages.at(-2)).toMatchObject({ role: 'human', text: 'Summarize the combat rules', senderName: 'Anan' });
     expect(last).toMatchObject({ role: 'agent', streaming: false, runnerId: 'codex' });
-    expect(last.text).toContain('Context');
+    expect(last.text).toContain('no AI could run');
   });
 
   it('dispatches a message as a task in an isolated scratch worktree', async () => {
@@ -93,8 +93,9 @@ describe('agent threads', () => {
     await t.settle();
     const snap = (await t.get('/api/workspace')).data;
     const task = snap.tasks.find((x: { id: string }) => x.id === res.data.taskId);
-    // In local runner mode, simulated runs must NOT falsely enter 'In review' or Inbox review queue (UX-02).
-    expect(task).toMatchObject({ status: 'In progress', runnerId: 'claude-opus', branch: `agent/${res.data.taskId.toLowerCase()}` });
+    // In local runner mode, simulated runs must NOT falsely enter 'In review' or Inbox review queue (UX-02),
+    // nor stay 'In progress' with no agent working: they go back to Ready.
+    expect(task).toMatchObject({ status: 'Ready', runnerId: 'claude-opus', branch: `agent/${res.data.taskId.toLowerCase()}` });
     const wt = path.join(t.dir, 'worktrees', 'new-project', res.data.taskId.toLowerCase());
     expect(fs.existsSync(path.join(wt, '.git'))).toBe(true);
     const th = snap.threads.find((x: { id: string }) => x.id === 'th-onb');

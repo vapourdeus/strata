@@ -1,13 +1,14 @@
 import { api, post } from './api';
 
 export type AccessMode = 'local' | 'team' | 'public';
+export type AccessRole = 'owner' | 'member' | 'viewer' | 'guest';
 
 export interface AccessUser {
   id: string;
   memberId: string;
   name: string;
   email: string;
-  role: 'owner' | 'member';
+  role: AccessRole;
   createdAt: string;
 }
 
@@ -18,6 +19,8 @@ export interface AccessSession {
   local: boolean;
   user: AccessUser | null;
   hasOwner: boolean;
+  /** Anyone who can reach the server may create a member account. The owner turns this on. */
+  openSignup?: boolean;
   canClaimHere: boolean;
   /** Just me mode, opened from another device. */
   blocked: boolean;
@@ -25,6 +28,8 @@ export interface AccessSession {
   needsSetup?: boolean;
   workspaceName?: string;
   address?: { url: string; isLocal: boolean; locked: boolean; reach: Reach } | null;
+  /** True for the owner when stored secrets cannot be decrypted with the current encryption key. */
+  secretsUnreadable?: boolean;
 }
 
 export type Reach = 'local' | 'tailscale' | 'server';
@@ -40,7 +45,7 @@ export interface AddressStatus {
 
 export interface InviteSummary {
   id: string;
-  role: 'owner' | 'member';
+  role: AccessRole;
   createdAt: number;
   expiresAt: number;
 }
@@ -76,9 +81,11 @@ export const accessApi = {
   logout: () => post('/api/access/logout'),
   inviteInfo: (token: string) => api<{ valid: boolean; role?: string; invitedBy?: string }>(`/api/access/invite-info?token=${encodeURIComponent(token)}`),
   join: (body: Credentials & { token: string }) => post<{ user: AccessUser }>('/api/access/join', body),
+  signup: (body: Credentials) => post<{ user: AccessUser }>('/api/access/signup', body),
+  setOpenSignup: (open: boolean) => post<{ openSignup: boolean }>('/api/access/signup-setting', { open }),
   members: () => api<{ users: AccessUser[]; invites: InviteSummary[] }>('/api/access/members'),
   setMode: (mode: AccessMode) => post<{ mode: AccessMode }>('/api/access/mode', { mode }),
-  invite: (role: 'member' | 'owner' = 'member', email?: string) =>
+  invite: (role: AccessRole = 'member', email?: string) =>
     post<{ token: string; link: string; expiresAt: number; emailed?: boolean; emailError?: string; invites: InviteSummary[] }>('/api/access/invites', { role, ...(email ? { email } : {}) }),
   mail: () => api<{ mail: MailView; presets: Record<string, { host: string; port: number; secure: boolean; user?: string; help: string }> }>('/api/access/mail'),
   saveMail: (body: Partial<MailView> & { pass?: string }) => api<{ mail: MailView }>('/api/access/mail', { method: 'PUT', json: body }),

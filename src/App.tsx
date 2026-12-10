@@ -1,9 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, X } from 'lucide-react';
 import { INITIAL_CANVAS_EDGES, INITIAL_CANVAS_NODES, MEMBERS } from './data/mockData';
+import { applyOps, diff, History } from './lib/history';
 import type {
   AgentModelId,
   CanvasBoard,
+  CanvasEdge,
   CanvasNode,
   CanvasNodeKind,
   Change,
@@ -27,12 +29,7 @@ import type {
 } from './types/strata';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
-import { CommandPalette } from './components/CommandPalette';
-import { ConnectorsModal } from './components/ConnectorsModal';
-import { ImportProjectModal } from './components/ImportProjectModal';
-import { OnboardingModal } from './components/OnboardingModal';
-import { ShareModal } from './components/ShareModal';
-import { InboxPanel } from './components/InboxPanel';
+import { SecretsBanner } from './components/SecretsBanner';
 import { InboxPrefsPanel } from './components/InboxPrefsPanel';
 import { AccountsPanel } from './components/AccountsPanel';
 import { ProjectRepoPanel } from './components/ProjectRepoPanel';
@@ -45,18 +42,30 @@ import { ResetPlanModal } from './components/canvas/ResetPlanModal';
 import { Welcome } from './components/access/Welcome';
 import { EmptyWorkspace } from './components/EmptyWorkspace';
 import { accessApi, type AccessSession } from './lib/access';
-import { CanvasView, NEW_CANVAS_EVENT, type FinalizeApi } from './components/modules/CanvasView';
+import type { FinalizeApi } from './components/modules/CanvasView';
 import { uploadChatFiles } from './components/ChatAttachments';
 import { selectedAccountFor, selectedModelFor } from './components/ModelMenu';
-import { AgentChatPane, AgentsView } from './components/modules/AgentsView';
-import { HumansView } from './components/modules/HumansView';
-import { ContextView } from './components/modules/ContextView';
-import { BlueprintsView } from './components/modules/BlueprintsView';
-import { TasksView } from './components/modules/TasksView';
-import { FilesView } from './components/modules/FilesView';
-import { FeedbackView } from './components/modules/FeedbackView';
 import { api, post } from './lib/api';
 import { useWorkspace } from './lib/useWorkspace';
+
+const NEW_CANVAS_EVENT = 'strata:new-canvas';
+const VIEW_FALLBACK = <div className="p-6 text-[12px] text-muted">Loading...</div>;
+
+const CanvasView = lazy(() => import('./components/modules/CanvasView').then((m) => ({ default: m.CanvasView })));
+const AgentsView = lazy(() => import('./components/modules/AgentsView').then((m) => ({ default: m.AgentsView })));
+const AgentChatPane = lazy(() => import('./components/modules/AgentsView').then((m) => ({ default: m.AgentChatPane })));
+const HumansView = lazy(() => import('./components/modules/HumansView').then((m) => ({ default: m.HumansView })));
+const ContextView = lazy(() => import('./components/modules/ContextView').then((m) => ({ default: m.ContextView })));
+const BlueprintsView = lazy(() => import('./components/modules/BlueprintsView').then((m) => ({ default: m.BlueprintsView })));
+const TasksView = lazy(() => import('./components/modules/TasksView').then((m) => ({ default: m.TasksView })));
+const FilesView = lazy(() => import('./components/modules/FilesView').then((m) => ({ default: m.FilesView })));
+const FeedbackView = lazy(() => import('./components/modules/FeedbackView').then((m) => ({ default: m.FeedbackView })));
+const CommandPalette = lazy(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })));
+const ConnectorsModal = lazy(() => import('./components/ConnectorsModal').then((m) => ({ default: m.ConnectorsModal })));
+const ImportProjectModal = lazy(() => import('./components/ImportProjectModal').then((m) => ({ default: m.ImportProjectModal })));
+const OnboardingModal = lazy(() => import('./components/OnboardingModal').then((m) => ({ default: m.OnboardingModal })));
+const ShareModal = lazy(() => import('./components/ShareModal').then((m) => ({ default: m.ShareModal })));
+const InboxPanel = lazy(() => import('./components/InboxPanel').then((m) => ({ default: m.InboxPanel })));
 
 const NATIVE_CONNECTORS: Record<string, ProviderKey> = {
   'conn-github': 'github',
@@ -123,6 +132,7 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
   const [reportingKey, setReportingKey] = useState<string | undefined>(undefined);
 
   const [noticeAction, setNoticeAction] = useState<{ label: string; run: () => void } | null>(null);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const showNotice = useCallback((msg: string, action?: { label: string; run: () => void }, tone: 'info' | 'success' | 'error' = 'info') => {
     const inferredTone =
       tone !== 'info'
@@ -130,10 +140,14 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
         : /^(failed|error|could not|cannot|unable|invalid|unauthorized|forbidden)/i.test(msg.trim())
           ? 'error'
           : 'info';
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
     setNotice(msg);
     setNoticeTone(inferredTone);
     setNoticeAction(action ?? null);
-    setTimeout(() => setNotice((cur) => (cur === msg ? null : cur)), inferredTone === 'error' ? 7500 : action ? 6000 : 3500);
+    noticeTimerRef.current = setTimeout(() => {
+      setNotice((cur) => (cur === msg ? null : cur));
+      setNoticeAction((cur) => (cur === (action ?? null) ? null : cur));
+    }, inferredTone === 'error' ? 7500 : action ? 6000 : 3500);
   }, []);
 
   const ws = useWorkspace(projectId, activeModule === 'canvas' ? activeBoardId : undefined, showNotice);
@@ -200,7 +214,7 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === 'k' || e.key === '/')) {
         e.preventDefault();
         setCommandOpen((v) => !v);
       } else if (e.key === 'Escape') {
@@ -263,7 +277,12 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
 
   // Popup notification whenever a new Inbox item arrives for the signed-in user (unless silenced in Settings).
   const seenInboxRef = useRef<Set<string> | null>(null);
+  const seenInboxUserRef = useRef<string | null>(null);
   useEffect(() => {
+    if (seenInboxUserRef.current !== currentUserId) {
+      seenInboxUserRef.current = currentUserId;
+      seenInboxRef.current = null;
+    }
     if (ws.status !== 'live') return;
     const mine = cols.inbox.filter((i) => i.recipientId === currentUserId && !i.doneAt);
     if (seenInboxRef.current === null) {
@@ -307,10 +326,16 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
 
   useEffect(() => {
     if (!live || activeModule !== 'feedback' || !activeProject) return;
+    let active = true;
     setReportingKey(undefined);
     api<{ key: string }>(`/api/projects/${encodeURIComponent(activeProject.id)}/reporting-key`)
-      .then((r) => setReportingKey(r.key))
+      .then((r) => {
+        if (active) setReportingKey(r.key);
+      })
       .catch(() => undefined);
+    return () => {
+      active = false;
+    };
   }, [live, activeModule, activeProject?.id]);
 
   const projBoards = useMemo(() => canvasBoards.filter((b) => b.projectId === projectId), [canvasBoards, projectId]);
@@ -445,12 +470,81 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
     `T-${tasks.reduce((m, t) => Math.max(m, Number(t.id.match(/^T-(\d+)$/)?.[1] ?? 0)), 100) + 1}`;
 
   // Canvas handlers
+  // Canvas edits you make go through these so Ctrl/Cmd+Z can take them back.
+  const history = useRef(new History<CanvasNode, CanvasEdge>());
+  useEffect(() => history.current.clear(), [activeBoard?.id]);
+  const editNodes = (change: (prev: CanvasNode[]) => CanvasNode[], tag?: string) =>
+    setCanvasNodes((prev) => {
+      const next = change(prev);
+      history.current.record({ nodes: diff(prev, next) }, tag);
+      return next;
+    });
+  const editEdges = (change: (prev: CanvasEdge[]) => CanvasEdge[], tag?: string) =>
+    setCanvasEdges((prev) => {
+      const next = change(prev);
+      history.current.record({ edges: diff(prev, next) }, tag);
+      return next;
+    });
+  const stepHistory = (direction: 'undo' | 'redo') => {
+    const step = history.current[direction]();
+    if (!step) return showNotice(`Nothing to ${direction}`);
+    setCanvasNodes((prev) => applyOps(prev, step.nodes, direction));
+    setCanvasEdges((prev) => applyOps(prev, step.edges, direction));
+  };
+
   const handleMoveNode = (nodeId: string, x: number, y: number) => {
-    setCanvasNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, x, y } : n)));
+    editNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, x, y } : n)), `move:${nodeId}`);
+  };
+
+  const handleMoveNodes = (moves: { id: string; x: number; y: number }[], tag?: string) => {
+    const byId = new Map(moves.map((m) => [m.id, m]));
+    editNodes(
+      (prev) => prev.map((n) => {
+        const m = byId.get(n.id);
+        return m ? { ...n, x: m.x, y: m.y } : n;
+      }),
+      tag
+    );
+  };
+
+  const handleResizeNode = (nodeId: string, width: number, height: number) => {
+    editNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, width, height } : n)), `resize:${nodeId}`);
+  };
+
+  const handleAddFrame = (rect: { x: number; y: number; width: number; height: number; title?: string }) => {
+    const id = `frame-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    if (!activeBoard) return id;
+    editNodes((prev) => [
+      ...prev,
+      {
+        id,
+        projectId,
+        boardId: activeBoard.id,
+        title: rect.title || 'Frame',
+        note: '',
+        kind: 'frame',
+        authorId: currentUserId,
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+        votes: 0,
+        milestone: '',
+        comments: [],
+      },
+    ]);
+    return id;
+  };
+
+  const handleInsertTemplate = (tplNodes: CanvasNode[], tplEdges: CanvasEdge[]) => {
+    editNodes((prev) => [...prev, ...tplNodes], 'template');
+    if (tplEdges.length > 0) {
+      editEdges((prev) => [...prev, ...tplEdges], 'template');
+    }
   };
 
   const handleUpdateNode = (nodeId: string, patch: Partial<Pick<CanvasNode, 'title' | 'note'>>) => {
-    setCanvasNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, ...patch } : n)));
+    editNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, ...patch } : n)), `edit:${nodeId}`);
   };
 
   const findOpenCanvasSpot = (existing: CanvasNode[]) => {
@@ -481,7 +575,7 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
     const count = projNodes.length;
     const milestone = activeProject.milestones[Math.min(count % 3, activeProject.milestones.length - 1)] ?? '';
     const spot = findOpenCanvasSpot(projNodes);
-    setCanvasNodes((prev) => [
+    editNodes((prev) => [
       ...prev,
       {
         id: `node-${Date.now()}`,
@@ -530,7 +624,7 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
 
   const handleConnectNodes = (fromId: string, toId: string) => {
     if (!activeBoard) return;
-    setCanvasEdges((prev) => {
+    editEdges((prev) => {
       if (prev.some((e) => e.boardId === activeBoard.id && e.from === fromId && e.to === toId)) return prev;
       return [...prev, { id: `ed-${Date.now()}`, projectId, boardId: activeBoard.id, from: fromId, to: toId }];
     });
@@ -592,7 +686,7 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
   };
 
   const handleDeleteEdge = (edgeId: string) => {
-    setCanvasEdges((prev) => prev.filter((e) => e.id !== edgeId));
+    editEdges((prev) => prev.filter((e) => e.id !== edgeId));
   };
 
   const handleCancelCanvasRun = async (target: { messageId?: string; nodeId?: string }) => {
@@ -623,30 +717,22 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
   const handleDeleteNode = (id: string) => {
     const node = canvasNodes.find((n) => n.id === id);
     if (!node) return;
-    const links = cols.edges.filter((e) => e.from === id || e.to === id);
-    setCanvasNodes((prev) => prev.filter((n) => n.id !== id));
-    setCanvasEdges((prev) => prev.filter((e) => e.from !== id && e.to !== id));
+    editNodes((prev) => prev.filter((n) => n.id !== id), `delete:${id}`);
+    editEdges((prev) => prev.filter((e) => e.from !== id && e.to !== id), `delete:${id}`);
     showNotice(`Deleted "${node.title.length > 40 ? `${node.title.slice(0, 40)}...` : node.title}"`, {
       label: 'Undo',
-      run: () => {
-        setCanvasNodes((prev) => [...prev, node]);
-        setCanvasEdges((prev) => [...prev, ...links]);
-      },
+      run: () => stepHistory('undo'),
     });
   };
 
   const handleClearCanvas = () => {
     if (!activeBoard) return;
     const gone = canvasNodes.filter((n) => n.boardId === activeBoard.id);
-    const goneEdges = cols.edges.filter((e) => e.boardId === activeBoard.id);
-    setCanvasNodes((prev) => prev.filter((n) => n.boardId !== activeBoard.id));
-    setCanvasEdges((prev) => prev.filter((e) => e.boardId !== activeBoard.id));
+    editNodes((prev) => prev.filter((n) => n.boardId !== activeBoard.id), 'clear');
+    editEdges((prev) => prev.filter((e) => e.boardId !== activeBoard.id), 'clear');
     showNotice(`Cleared ${gone.length} cards`, {
       label: 'Undo',
-      run: () => {
-        setCanvasNodes((prev) => [...prev, ...gone]);
-        setCanvasEdges((prev) => [...prev, ...goneEdges]);
-      },
+      run: () => stepHistory('undo'),
     });
   };
 
@@ -814,8 +900,6 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
         }
       } else if (row.kind === 'mcp') {
         await call(() => post<WithChanges>(`/api/connectors/${encodeURIComponent(id)}/refresh`, {}));
-      } else if (row.kind === 'composio') {
-        showNotice('Set COMPOSIO_API_KEY in .env and restart Strata to enable the Composio bridge');
       }
     } catch (e) {
       showNotice((e as Error).message);
@@ -992,7 +1076,12 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
     setTasks((prev) => prev.map((w) => (w.id === taskId ? { ...w, status } : w)));
   };
 
-  const handleUpdateTaskMeta = (taskId: string, patch: Partial<Pick<TaskItem, 'assigneeId' | 'dueDate' | 'reviewerId' | 'askBeforeResume' | 'sendTarget'>>) => {
+  const handleUpdateTaskMeta = (
+    taskId: string,
+    patch: Partial<
+      Pick<TaskItem, 'title' | 'description' | 'assigneeId' | 'dueDate' | 'reviewerId' | 'askBeforeResume' | 'sendTarget' | 'blockedBy' | 'autoRun'>
+    >
+  ) => {
     setTasks((prev) => prev.map((w) => (w.id === taskId ? { ...w, ...patch } : w)));
   };
 
@@ -1099,7 +1188,7 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
       const isLocal = runners[runnerId]?.available === false;
       showNotice(
         isLocal
-          ? `Simulated local run for ${task.id} (no AI connected — no files changed)`
+          ? `Simulated local run for ${task.id} (no AI connected, no files changed)`
           : `${runners[runnerId]?.name ?? 'Agent'} started ${task.id} in an isolated worktree`
       );
     }
@@ -1232,13 +1321,17 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
           onImport={() => setImportOpen(true)}
           onExample={() => void openExample()}
         />
-        <ImportProjectModal
-          open={importOpen}
-          onClose={() => setImportOpen(false)}
-          onCompleteImport={handleCompleteImport}
-          loadPrompt={live ? () => api<{ prompt: string }>('/api/import/prompt').then((r) => r.prompt) : undefined}
-          defaultDriveUrl={importDriveUrl}
-        />
+        {importOpen && (
+          <Suspense fallback={null}>
+            <ImportProjectModal
+              open={importOpen}
+              onClose={() => setImportOpen(false)}
+              onCompleteImport={handleCompleteImport}
+              loadPrompt={live ? () => api<{ prompt: string }>('/api/import/prompt').then((r) => r.prompt) : undefined}
+              defaultDriveUrl={importDriveUrl}
+            />
+          </Suspense>
+        )}
       </>
     );
   }
@@ -1314,6 +1407,7 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
           onOpenImportProject={() => setImportOpen(true)}
           onRenameProject={(name) => void handleRenameProject(name)}
           onOpenNav={() => setNavOpen(true)}
+          readOnly={session?.user?.role === 'viewer' || session?.user?.role === 'guest'}
           onSwitchToOngoing={() => {
             selectProject('teenyverse');
             setActiveModule('tasks');
@@ -1321,8 +1415,11 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
         />
 
 
+        {session?.secretsUnreadable && <SecretsBanner onOpenSettings={() => setShareOpen(true)} />}
+
         <div className="flex-1 flex min-h-0 overflow-hidden">
           <main className="flex-1 min-w-0 overflow-hidden">
+            <Suspense fallback={VIEW_FALLBACK}>
             {activeModule === 'canvas' && activeBoard && (
               <CanvasView
                 project={activeProject}
@@ -1337,7 +1434,11 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
                 runners={runners}
                 currentUser={currentUser}
                 onMoveNode={handleMoveNode}
+                onMoveNodes={handleMoveNodes}
+                onResizeNode={handleResizeNode}
                 onAddNode={handleAddNode}
+                onAddFrame={handleAddFrame}
+                onInsertTemplate={handleInsertTemplate}
                 onUpdateNode={handleUpdateNode}
                 onVoteNode={handleVoteNode}
                 onCommentNode={handleCommentNode}
@@ -1351,6 +1452,14 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
                 highlightTargetId={highlightCanvasTargetId}
                 onClearCanvas={handleClearCanvas}
                 onRestoreSampleCanvas={handleRestoreSampleCanvas}
+                onDeleteRoomMessage={(id) => ws.setRoomMessages((prev) => prev.filter((m) => m.id !== id))}
+                onUndo={() => stepHistory('undo')}
+                onRedo={() => stepHistory('redo')}
+                onCopyNode={(node, x, y) => {
+                  const id = `node-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+                  editNodes((prev) => [...prev, { ...node, id, projectId, boardId: activeBoard.id, x, y, votes: 1, comments: [] }]);
+                  return id;
+                }}
                 finalize={finalizeApi}
                 projectTasks={projTasks}
                 cursors={ws.cursors}
@@ -1403,6 +1512,12 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
                 selectedId={selectedItemId}
                 members={members}
                 currentUserId={currentUser.id}
+                currentUserName={currentUser.name}
+                live={live}
+                tasks={projTasks}
+                blueprints={projBps}
+                canvasNodes={canvasNodes.filter((n) => n.projectId === projectId)}
+                onNavigate={navigate}
                 onUpdateDoc={handleUpdateContextDoc}
                 onResolveSuggestion={handleResolveSuggestion}
                 onAddComment={handleAddComment}
@@ -1493,6 +1608,7 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
                 reportingKey={reportingKey}
               />
             )}
+            </Suspense>
           </main>
 
           {/* Persistent in-app Agent Chat Drawer */}
@@ -1510,6 +1626,7 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
                 </button>
               </div>
               <div className="flex-1 min-h-0 flex">
+                <Suspense fallback={VIEW_FALLBACK}>
                 <AgentChatPane
                   thread={activeDrawerThread}
                   runners={runners}
@@ -1524,34 +1641,58 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
                   onAnswerQuestion={handleAnswerQuestion}
                   onNavigate={navigate}
                 />
+                </Suspense>
               </div>
             </aside>
           )}
         </div>
       </div>
 
-      <CommandPalette
-        open={commandOpen}
-        onClose={() => setCommandOpen(false)}
-        tasks={projTasks}
-        files={projFiles}
-        contextDocs={projContextDocs}
-        blueprints={projBps}
-        theme={theme}
-        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-        onStartOnboarding={startOnboardingDemo}
-        onNavigate={navigate}
-      />
+      {commandOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={commandOpen}
+            onClose={() => setCommandOpen(false)}
+            tasks={projTasks}
+            files={projFiles}
+            contextDocs={projContextDocs}
+            blueprints={projBps}
+            theme={theme}
+            onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            onStartOnboarding={startOnboardingDemo}
+            onOpenInbox={() => setInboxOpen(true)}
+            onOpenSettings={() => setShareOpen(true)}
+            onNavigate={navigate}
+          />
+        </Suspense>
+      )}
 
-      <ConnectorsModal
-        open={connectorsOpen}
-        onClose={() => setConnectorsOpen(false)}
-        connectors={connectors}
-        onToggleConnector={(id) => void handleToggleConnector(id)}
-        onAddMcpUrl={(url, token) => void handleAddMcpUrl(url, token)}
-        onRefreshConnector={(id) => void handleToggleConnector(id)}
-        onRemoveConnector={(id) => void handleRemoveConnector(id)}
-      />
+      {connectorsOpen && (
+        <Suspense fallback={null}>
+          <ConnectorsModal
+            open={connectorsOpen}
+            onClose={() => setConnectorsOpen(false)}
+            connectors={connectors}
+            onToggleConnector={(id) => void handleToggleConnector(id)}
+            onAddMcpUrl={(url, token) => void handleAddMcpUrl(url, token)}
+            onRefreshConnector={(id) => void handleToggleConnector(id)}
+            onRemoveConnector={(id) => void handleRemoveConnector(id)}
+            onSaveComposioKey={async (apiKey) => {
+              try {
+                await post('/api/connectors/composio/key', { apiKey });
+                await ws.reload();
+                showNotice('Composio connected');
+              } catch (e) {
+                return (e as Error).message;
+              }
+            }}
+            onRemoveComposioKey={async () => {
+              await call(() => api<WithChanges>('/api/connectors/composio/key', { method: 'DELETE' }));
+              await ws.reload();
+            }}
+          />
+        </Suspense>
+      )}
 
       {resetOpen && activeProject && (
         <ResetPlanModal
@@ -1567,55 +1708,73 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
         />
       )}
 
-      <ImportProjectModal
-        open={importOpen}
-        onClose={() => setImportOpen(false)}
-        onCompleteImport={handleCompleteImport}
-        loadPrompt={live ? () => api<{ prompt: string }>('/api/import/prompt').then((r) => r.prompt) : undefined}
-        defaultDriveUrl={importDriveUrl}
-      />
+      {importOpen && (
+        <Suspense fallback={null}>
+          <ImportProjectModal
+            open={importOpen}
+            onClose={() => setImportOpen(false)}
+            onCompleteImport={handleCompleteImport}
+            loadPrompt={live ? () => api<{ prompt: string }>('/api/import/prompt').then((r) => r.prompt) : undefined}
+            defaultDriveUrl={importDriveUrl}
+          />
+        </Suspense>
+      )}
 
-      <OnboardingModal
-        open={onboardingOpen}
-        providers={providers}
-        onConnect={connectProvider}
-        onDisconnect={disconnectProvider}
-        onFinishPath={(path, guide, driveUrl) => void finishOnboarding(path, guide, driveUrl)}
-        onClose={() => {
-          setOnboardingOpen(false);
-          markOnboarded();
-        }}
-      />
+      {onboardingOpen && (
+        <Suspense fallback={null}>
+          <OnboardingModal
+            open={onboardingOpen}
+            providers={providers}
+            onConnect={connectProvider}
+            onDisconnect={disconnectProvider}
+            onFinishPath={(path, guide, driveUrl) => void finishOnboarding(path, guide, driveUrl)}
+            onClose={() => {
+              setOnboardingOpen(false);
+              markOnboarded();
+            }}
+          />
+        </Suspense>
+      )}
 
-      <InboxPanel
-        open={inboxOpen}
-        items={myInbox}
-        tasks={tasks}
-        threads={threads}
-        projects={projects}
-        members={members}
-        author={author}
-        onClose={() => setInboxOpen(false)}
-        onUpdate={updateInbox}
-        onNotice={showNotice}
-        onOpenTask={(pidTo, taskId) => {
-          if (pidTo !== projectId) selectProject(pidTo);
-          navigate('tasks', taskId);
-          setInboxOpen(false);
-        }}
-        onOpenThread={(pidTo, threadId) => {
-          if (pidTo !== projectId) selectProject(pidTo);
-          setActiveThreadId(threadId);
-          navigate('agents');
-          setInboxOpen(false);
-        }}
-        onOpenChannel={(pidTo, channelId) => {
-          if (pidTo !== projectId) selectProject(pidTo);
-          navigate('humans', channelId);
-          setInboxOpen(false);
-        }}
-        onOpenCanvas={(pidTo, boardId, targetId) => openCanvasTarget(pidTo, boardId, targetId)}
-      />
+      {inboxOpen && (
+        <Suspense fallback={null}>
+          <InboxPanel
+            open={inboxOpen}
+            items={myInbox}
+            tasks={tasks}
+            threads={threads}
+            projects={projects}
+            members={members}
+            author={author}
+            onClose={() => setInboxOpen(false)}
+            onUpdate={updateInbox}
+            onNotice={showNotice}
+            onOpenTask={(pidTo, taskId) => {
+              if (pidTo !== projectId) selectProject(pidTo);
+              navigate('tasks', taskId);
+              setInboxOpen(false);
+            }}
+            onOpenThread={(pidTo, threadId) => {
+              if (pidTo !== projectId) selectProject(pidTo);
+              setActiveThreadId(threadId);
+              navigate('agents');
+              setInboxOpen(false);
+            }}
+            onOpenChannel={(pidTo, channelId) => {
+              if (pidTo !== projectId) selectProject(pidTo);
+              navigate('humans', channelId);
+              setInboxOpen(false);
+            }}
+            onApplyChanges={ws.apply}
+            onOpenCanvas={(pidTo, boardId, targetId) => openCanvasTarget(pidTo, boardId, targetId)}
+            onOpenContext={(pidTo, contextId) => {
+              if (pidTo !== projectId) selectProject(pidTo);
+              navigate('context', contextId);
+              setInboxOpen(false);
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* New Project Modal */}
       {newProjectOpen && (
@@ -1662,7 +1821,7 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
                   rows={3}
                   value={newProjectIdea}
                   onChange={(e) => setNewProjectIdea(e.target.value)}
-                  placeholder="Describe what you're building in a sentence or two — Strata drops it on the canvas."
+                  placeholder="Describe what you're building in a sentence or two. Strata drops it on the canvas."
                   className="w-full p-3 rounded-[8px] bg-canvas border border-hairline text-[13px] text-primary outline-none focus:border-strong resize-none"
                 />
               </label>
@@ -1679,7 +1838,8 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
         </div>
       )}
 
-      {session && (
+      {session && shareOpen && (
+        <Suspense fallback={null}>
         <ShareModal
           open={shareOpen}
           session={session}
@@ -1687,6 +1847,7 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
           projectPanel={
             <ProjectRepoPanel
               project={activeProject}
+              isOwner={!session.user || session.user.role === 'owner'}
               githubProvider={providers.find((p) => p.key === 'github')}
               onApplyChanges={ws.apply}
               onOpenConnectors={() => {
@@ -1712,6 +1873,7 @@ export default function App({ session, refreshSession }: { session?: AccessSessi
             await refreshSession?.();
           }}
         />
+        </Suspense>
       )}
 
       {notice && (

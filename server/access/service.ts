@@ -1,6 +1,7 @@
 import { createHash, randomBytes, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { and, eq, gt, isNull, lt } from 'drizzle-orm';
+import type { Project } from '../../src/types/strata';
 import type { Config } from '../config';
 import type { Store } from '../db/store';
 import { invites, members, sessions, users } from '../db/schema';
@@ -15,7 +16,33 @@ const scrypt = promisify(scryptCb) as (pw: string, salt: Buffer, len: number) =>
  *   public  Public server: sign-in required, served on its own domain over HTTPS.
  */
 export type AccessMode = 'local' | 'team' | 'public';
-export type Role = 'owner' | 'member';
+export type Role = 'owner' | 'member' | 'viewer' | 'guest';
+
+const VALID_ROLES = new Set<Role>(['owner', 'member', 'viewer', 'guest']);
+const ROLE_LABELS: Record<Role, string> = {
+  owner: 'Owner',
+  member: 'Member',
+  viewer: 'Viewer',
+  guest: 'Guest',
+};
+
+/**
+ * Determine whether a signed-in user can view a project.
+ * Owners (and local unauthenticated setup) see every project.
+ * If project.access is set and non-empty, only listed members may see it.
+ * Guests only see projects where they are explicitly listed in project.access.
+ */
+export function canAccessProject(
+  user: Pick<UserView, 'role' | 'memberId'> | undefined,
+  project: Pick<Project, 'id' | 'access'>
+): boolean {
+  if (!user || user.role === 'owner') return true;
+  if (project.access && project.access.length > 0) {
+    return project.access.some((entry) => entry.memberId === user.memberId);
+  }
+  if (user.role === 'guest') return false;
+  return true;
+}
 
 export interface UserView {
   id: string;
@@ -139,30 +166,40 @@ export class AccessService {
     if (taken) throw new AccessError('An account with this email already exists. Sign in instead.', 409);
     const memberId = uid('m');
     const handle = `@${name.split(/\s+/)[0]!.toLowerCase().replace(/[^a-z0-9]/g, '') || 'member'}`;
-    await this.store.db.insert(members).values({ id: memberId, name, handle, role: role === 'owner' ? 'Owner' : 'Member', initials: initialsOf(name) });
+    await this.store.db.insert(members).values({ id: memberId, name, handle, role: ROLE_LABELS[role] ?? 'Member', initials: initialsOf(name) });
     const row = { id: uid('u'), memberId, name, email, passwordHash: await hashPassword(password), role, createdAt: new Date().toISOString() };
     await this.store.db.insert(users).values(row);
     return this.view(row);
   }
 
+  private claimLock: Promise<unknown> = Promise.resolve();
+
   /** Create the owner. Allowed from this computer, or anywhere with the claim code from the server log. */
   async claim(input: { name?: string; email?: string; password?: string; code?: string }, fromThisComputer: boolean): Promise<UserView> {
-    if (await this.owner()) throw new AccessError('This workspace already has an owner. Sign in instead.', 409);
-    if (!fromThisComputer) {
-      const code = (input.code ?? '').trim();
-      const expected = this.claimCode;
-      if (!expected || code.length !== expected.length || !timingSafeEqual(Buffer.from(code), Buffer.from(expected))) {
-        throw new AccessError('That claim code is not valid. Copy the claim link from the server log.', 403);
+    const runClaim = async () => {
+      if (await this.owner()) throw new AccessError('This workspace already has an owner. Sign in instead.', 409);
+      if (!fromThisComputer) {
+        const code = (input.code ?? '').trim();
+        const expected = this.claimCode;
+        if (!expected || code.length !== expected.length || !timingSafeEqual(Buffer.from(code), Buffer.from(expected))) {
+          throw new AccessError('That claim code is not valid. Copy the claim link from the server log.', 403);
+        }
       }
-    }
-    const user = await this.createUser(input, 'owner');
-    this.claimCode = null;
-    return user;
+      const user = await this.createUser(input, 'owner');
+      this.claimCode = null;
+      return user;
+    };
+    const next = this.claimLock.catch(() => undefined).then(runClaim);
+    this.claimLock = next;
+    return next;
   }
 
   /** Very small rate limit for password guesses: 10 attempts per key per 10 minutes. */
   private throttle(key: string) {
     const now = Date.now();
+    if (this.attempts.size > 500) {
+      for (const [k, v] of this.attempts) if (now - v.at > 10 * 60_000) this.attempts.delete(k);
+    }
     const a = this.attempts.get(key);
     if (!a || now - a.at > 10 * 60_000) {
       this.attempts.set(key, { count: 1, at: now });
@@ -205,7 +242,7 @@ export class AccessService {
   }
 
   async createInvite(createdBy: string, role: Role = 'member'): Promise<{ token: string; expiresAt: number }> {
-    if (role !== 'member' && role !== 'owner') throw new AccessError('Unknown role');
+    if (!VALID_ROLES.has(role)) throw new AccessError('Unknown role');
     const t = token();
     const now = Date.now();
     const expiresAt = now + INVITE_DAYS * 86_400_000;
@@ -236,11 +273,46 @@ export class AccessService {
   }
 
   async acceptInvite(t: string, input: { name?: string; email?: string; password?: string }): Promise<UserView> {
-    const [row] = await this.store.db.select().from(invites).where(eq(invites.id, sha256(t)));
-    if (!row || row.usedAt || row.expiresAt < Date.now()) throw new AccessError('This invite link has expired or was already used. Ask for a new one.', 410);
-    const user = await this.createUser(input, row.role === 'owner' ? 'owner' : 'member');
-    await this.store.db.update(invites).set({ usedAt: Date.now(), usedBy: user.id }).where(eq(invites.id, row.id));
-    return user;
+    const inviteId = sha256(t);
+    const now = Date.now();
+    const [row] = await this.store.db.select().from(invites).where(eq(invites.id, inviteId));
+    if (!row || row.usedAt || row.expiresAt < now) throw new AccessError('This invite link has expired or was already used. Ask for a new one.', 410);
+    // Validate input and atomically claim the single-use invite before creating the user so concurrent calls cannot reuse it.
+    const name = (input.name ?? '').trim();
+    const email = (input.email ?? '').trim().toLowerCase();
+    const password = input.password ?? '';
+    if (!name || name.length > 80) throw new AccessError('Enter your name');
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new AccessError('Enter a valid email address');
+    if (password.length < 8) throw new AccessError('Use a password of at least 8 characters');
+    const [existing] = await this.store.db.select({ id: users.id }).from(users).where(eq(users.email, email));
+    if (existing) throw new AccessError('An account with that email already exists', 409);
+
+    const claimed = await this.store.db
+      .update(invites)
+      .set({ usedAt: now })
+      .where(and(eq(invites.id, row.id), isNull(invites.usedAt), gt(invites.expiresAt, now)))
+      .returning({ id: invites.id });
+    if (!claimed.length) throw new AccessError('This invite link has expired or was already used. Ask for a new one.', 410);
+    try {
+      const targetRole: Role = VALID_ROLES.has(row.role as Role) ? (row.role as Role) : 'member';
+      const user = await this.createUser(input, targetRole);
+      await this.store.db.update(invites).set({ usedBy: user.id }).where(eq(invites.id, row.id));
+      return user;
+    } catch (err) {
+      await this.store.db.update(invites).set({ usedAt: null }).where(eq(invites.id, row.id)).catch(() => undefined);
+      throw err;
+    }
+  }
+
+  /** Off unless the owner turns it on, so a server open to the internet does not let strangers in. */
+  async openSignup(): Promise<boolean> {
+    return (await this.mode()) !== 'local' && ((await this.store.getSetting<boolean>('openSignup')) ?? false);
+  }
+
+  async signup(input: { name?: string; email?: string; password?: string }): Promise<UserView> {
+    if (!(await this.owner())) throw new AccessError('This Strata is not set up yet.', 403);
+    if (!(await this.openSignup())) throw new AccessError('Sign-up is off. Ask the workspace owner for an invite link.', 403);
+    return this.createUser(input, 'member');
   }
 
   async removeUser(id: string, by: UserView): Promise<void> {

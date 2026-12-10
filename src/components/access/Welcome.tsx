@@ -2,7 +2,8 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { ArrowRight, Copy, Check, User, Users } from 'lucide-react';
 import type { ProviderKey, ProviderStatus } from '../../types/strata';
 import { accessApi } from '../../lib/access';
-import { ApiError } from '../../lib/api';
+import { api, ApiError } from '../../lib/api';
+import { ACCOUNTS_EVENT } from '../ModelMenu';
 import { LogoMark } from '../LogoMark';
 import { ProviderRow } from '../OnboardingModal';
 import { AddressPicker } from './AddressPicker';
@@ -79,8 +80,27 @@ export function Welcome({
     }
   };
 
-  const agents = (['claude', 'codex', 'gemini'] as const).map((k) => providers.find((p) => p.key === k));
-  const connected = agents.filter((p) => p?.connected).length;
+  const [readyAccounts, setReadyAccounts] = useState<string[]>([]);
+  useEffect(() => {
+    let active = true;
+    const loadAccounts = () => {
+      api<{ accounts: { provider: string; ready: boolean }[] }>('/api/ai-accounts')
+        .then((r) => {
+          if (active) setReadyAccounts(r.accounts.filter((a) => a.ready).map((a) => a.provider));
+        })
+        .catch(() => undefined);
+    };
+    loadAccounts();
+    window.addEventListener(ACCOUNTS_EVENT, loadAccounts);
+    return () => {
+      active = false;
+      window.removeEventListener(ACCOUNTS_EVENT, loadAccounts);
+    };
+  }, []);
+
+  const AI_KEYS = new Set<ProviderKey>(['claude', 'codex', 'gemini']);
+  const agents = providers.filter((p) => AI_KEYS.has(p.key));
+  const connected = agents.filter((p) => p.connected || readyAccounts.includes(p.key)).length;
   const first = userName.split(/\s+/)[0] || 'there';
 
   return (
@@ -88,7 +108,7 @@ export function Welcome({
       <header className="h-14 px-6 flex items-center justify-between border-b border-hairline">
         <div className="flex items-center gap-2.5">
           <LogoMark />
-          <span className="text-[14px] font-semibold text-primary">Strata</span>
+          <span className="text-[14px] font-medium text-primary">Strata</span>
         </div>
         <div className="flex items-center gap-1.5" aria-label={`Step ${index + 1} of ${steps.length}`}>
           {steps.map((s, i) => (
@@ -104,13 +124,14 @@ export function Welcome({
               title={`Welcome, ${first}`}
               sub={
                 modeLocked
-                  ? `This server is configured for ${initialMode === 'local' ? 'Just me' : 'With my team'} mode with STRATA_MODE.`
+                  ? `Locked to ${initialMode === 'local' ? 'Just me' : 'With my team'} by STRATA_MODE on this server. Unset STRATA_MODE to switch.`
                   : 'How will you use Strata? You can change this any time in Settings.'
               }
             >
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-2 gap-3" role="radiogroup" aria-label="Workspace mode">
                 <Choice
                   active={!team}
+                  disabled={modeLocked}
                   onClick={() => !modeLocked && setTeam(false)}
                   icon={<User className="w-4 h-4" strokeWidth={1.5} />}
                   title="Just me"
@@ -118,6 +139,7 @@ export function Welcome({
                 />
                 <Choice
                   active={team}
+                  disabled={modeLocked}
                   onClick={() => !modeLocked && setTeam(true)}
                   icon={<Users className="w-4 h-4" strokeWidth={1.5} />}
                   title="With my team"
@@ -214,13 +236,26 @@ export function Welcome({
           )}
 
           {step === 'ai' && (
-            <Page title="Connect your AI" sub="Strata runs Claude, ChatGPT and Gemini on the plans you already pay for. Signed-in CLIs are found on their own; an API key works too.">
+            <Page title="Connect your AI" sub="Strata runs on the AI accounts you already pay for. Use a detected CLI session, sign in with OAuth, or add an API key.">
               <div className="rounded-[12px] bg-surface border border-hairline divide-y divide-[var(--border-hairline)]">
-                <ProviderRow status={agents[0]} providerKey="claude" name="Claude" onConnect={onConnect} onDisconnect={onDisconnect} />
-                <ProviderRow status={agents[1]} providerKey="codex" name="ChatGPT and Codex" onConnect={onConnect} onDisconnect={onDisconnect} />
-                <ProviderRow status={agents[2]} providerKey="gemini" name="Gemini" onConnect={onConnect} onDisconnect={onDisconnect} />
+                {agents.length === 0 ? (
+                  <div className="p-4 text-[12.5px] text-muted">Checking available AI providers...</div>
+                ) : (
+                  agents.map((p) => (
+                    <ProviderRow
+                      key={p.key}
+                      status={readyAccounts.includes(p.key) ? { ...p, connected: true } : p}
+                      providerKey={p.key}
+                      name={p.name}
+                      onConnect={onConnect}
+                      onDisconnect={onDisconnect}
+                    />
+                  ))
+                )}
               </div>
-              <p className="text-[12px] text-muted">{connected ? `${connected} of 3 connected. One is enough to start.` : 'Without one, Strata still works, but the AI gives placeholder answers.'}</p>
+              <p className="text-[12px] text-muted tabular-nums">
+                {connected ? `${connected} of ${agents.length} connected. One is enough to start.` : 'Without one, Strata still works, but the AI gives placeholder answers.'}
+              </p>
               <Footer>
                 <Ghost onClick={back}>Back</Ghost>
                 <Primary busy={busy} onClick={next}>
@@ -306,7 +341,7 @@ function Page({ title, sub, children }: { title: string; sub: string; children: 
   return (
     <section className="space-y-5">
       <div>
-        <h1 className="text-[22px] font-semibold text-primary">{title}</h1>
+        <h1 className="text-[22px] font-medium text-primary">{title}</h1>
         <p className="text-[13.5px] text-secondary mt-1.5 leading-relaxed">{sub}</p>
       </div>
       {children}
@@ -314,18 +349,44 @@ function Page({ title, sub, children }: { title: string; sub: string; children: 
   );
 }
 
-function Choice({ active, onClick, icon, title, desc }: { active: boolean; onClick: () => void; icon: ReactNode; title: string; desc: string }) {
+function Choice({
+  active,
+  disabled,
+  onClick,
+  icon,
+  title,
+  desc,
+}: {
+  active: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+  icon: ReactNode;
+  title: string;
+  desc: string;
+}) {
   return (
     <button
       type="button"
       role="radio"
       aria-checked={active}
+      disabled={disabled}
       onClick={onClick}
-      className={`text-left p-4 rounded-[12px] border cursor-pointer transition-colors space-y-2 ${active ? 'bg-selected border-strong' : 'bg-surface border-hairline hover:border-strong'}`}
+      className={`text-left p-4 rounded-[12px] border transition-colors space-y-2 ${
+        active
+          ? 'bg-selected border-strong'
+          : disabled
+            ? 'bg-surface border-hairline opacity-45 cursor-not-allowed'
+            : 'bg-surface border-hairline hover:border-strong cursor-pointer'
+      } ${disabled && active ? 'cursor-default' : ''}`}
     >
       <span className="flex items-center justify-between">
         <span className="w-8 h-8 rounded-[8px] bg-subtle border border-hairline flex items-center justify-center text-secondary">{icon}</span>
-        {active && <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)]" />}
+        {active && (
+          <span className="inline-flex items-center gap-1.5">
+            {disabled && <span className="text-[11px] text-muted">Locked</span>}
+            <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)]" />
+          </span>
+        )}
       </span>
       <span className="block text-[14px] font-medium text-primary">{title}</span>
       <span className="block text-[12.5px] text-secondary leading-relaxed">{desc}</span>

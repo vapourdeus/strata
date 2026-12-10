@@ -106,6 +106,24 @@ describe('access modes, accounts and invites', () => {
     expect((await req(t, 'POST', '/api/access/mode', { host: LAN, cookie: member, body: { mode: 'local' } })).status).toBe(403);
   });
 
+  it('lets people sign up only after the owner opens sign-up', async () => {
+    const { t, owner } = await teamWithOwner();
+    const ben = { name: 'Ben Builder', email: 'ben@example.com', password: 'another pass' };
+    expect((await req(t, 'POST', '/api/access/signup', { host: LAN, body: ben })).status).toBe(403);
+    expect((await req(t, 'GET', '/api/access/session', { host: LAN })).data.openSignup).toBe(false);
+
+    const set = await req(t, 'POST', '/api/access/signup-setting', { host: LAN, cookie: owner, body: { open: true } });
+    expect(set.data.openSignup).toBe(true);
+    expect((await req(t, 'GET', '/api/access/session', { host: LAN })).data.openSignup).toBe(true);
+
+    const signup = await req(t, 'POST', '/api/access/signup', { host: LAN, body: ben });
+    expect(signup.status).toBe(200);
+    expect(signup.data.user).toMatchObject({ role: 'member', name: 'Ben Builder' });
+    expect((await req(t, 'GET', '/api/workspace', { host: LAN, cookie: signup.cookie })).status).toBe(200);
+    expect((await req(t, 'POST', '/api/access/signup', { host: LAN, body: ben })).status).toBe(409);
+    expect((await req(t, 'POST', '/api/access/signup-setting', { host: LAN, cookie: signup.cookie, body: { open: false } })).status).toBe(403);
+  });
+
   it('signs in with email and password, and signs out', async () => {
     const { t } = await teamWithOwner();
     expect((await req(t, 'POST', '/api/access/login', { host: LAN, body: { email: OWNER.email, password: 'nope nope' } })).status).toBe(401);

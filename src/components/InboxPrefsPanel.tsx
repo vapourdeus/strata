@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { AgentModelId, AutoApproveCategory, EscalateCategory, InboxItem, InboxPrefs, ReasoningEffort } from '../types/strata';
-import { ApiError } from '../lib/api';
+import { api, ApiError, post } from '../lib/api';
 import { inboxApi } from '../lib/inbox';
 import { REASONING_LEVELS } from '../lib/models';
 import { Section } from './ShareModal';
@@ -38,6 +38,10 @@ export function InboxPrefsPanel({ isTeam }: { isTeam: boolean }) {
   const [log, setLog] = useState<InboxItem[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [slackConnected, setSlackConnected] = useState(false);
+  const [slackChannel, setSlackChannel] = useState('');
+  const [digestNote, setDigestNote] = useState<string | null>(null);
+  const [digestBusy, setDigestBusy] = useState(false);
 
   useEffect(() => {
     inboxApi
@@ -45,6 +49,7 @@ export function InboxPrefsPanel({ isTeam }: { isTeam: boolean }) {
       .then((r) => {
         setPrefs(r.prefs);
         setRules(r.prefs.autoAnswer.rules);
+        setSlackChannel(r.prefs.slackChannel ?? '');
         setTeam(r.team.askBeforeResume);
         setIsOwner(r.isOwner);
       })
@@ -53,6 +58,11 @@ export function InboxPrefsPanel({ isTeam }: { isTeam: boolean }) {
       .aiLog()
       .then((r) => setLog(r.items))
       .catch(() => setLog([]));
+    api<{ enabled: boolean; apps: { slug: string; status: string }[] }>('/api/connectors/composio/apps')
+      .then((r) => {
+        setSlackConnected(Boolean(r.enabled && r.apps.some((a) => a.slug === 'slack' && a.status === 'connected')));
+      })
+      .catch(() => setSlackConnected(false));
   }, []);
 
   const save = async (patch: Partial<InboxPrefs>) => {
@@ -64,6 +74,9 @@ export function InboxPrefsPanel({ isTeam }: { isTeam: boolean }) {
         ...prev,
         ...(patch.askBeforeResume ? { askBeforeResume: patch.askBeforeResume } : {}),
         ...(patch.autoAnswer ? { autoAnswer: { ...prev.autoAnswer, ...patch.autoAnswer } } : {}),
+        ...(patch.emailDigest !== undefined ? { emailDigest: patch.emailDigest } : {}),
+        ...(patch.digestHourUtc !== undefined ? { digestHourUtc: patch.digestHourUtc } : {}),
+        ...(patch.slackChannel !== undefined ? { slackChannel: patch.slackChannel } : {}),
       });
     }
     try {
@@ -189,7 +202,7 @@ export function InboxPrefsPanel({ isTeam }: { isTeam: boolean }) {
             >
               {REASONING_LEVELS.map((r) => (
                 <option key={r.id} value={r.id}>
-                  {r.label} — {r.hint}
+                  {r.label}: {r.hint}
                 </option>
               ))}
             </select>
@@ -272,6 +285,95 @@ export function InboxPrefsPanel({ isTeam }: { isTeam: boolean }) {
           </button>
           {saved && <span className="text-[12px] text-muted">Saved</span>}
         </div>
+      </Section>
+
+      <Section
+        title="Email and external notifications"
+        hint="Receive unread inbox items by email when SMTP is configured in Settings."
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <label className="space-y-1 block">
+            <span className="text-[11.5px] text-muted">Email digest frequency</span>
+            <select
+              aria-label="Email digest frequency"
+              value={prefs.emailDigest ?? 'off'}
+              onChange={(e) => void save({ emailDigest: e.target.value as 'off' | 'immediate' | 'daily' })}
+              className="w-full h-8 px-2.5 rounded-[7px] bg-canvas border border-hairline text-[12.5px] text-primary outline-none"
+            >
+              <option value="off">Off</option>
+              <option value="immediate">Immediate</option>
+              <option value="daily">Daily digest</option>
+            </select>
+          </label>
+
+          {(prefs.emailDigest ?? 'off') === 'daily' && (
+            <label className="space-y-1 block">
+              <span className="text-[11.5px] text-muted">Daily send time (UTC)</span>
+              <select
+                aria-label="Daily send time (UTC)"
+                value={prefs.digestHourUtc ?? 9}
+                onChange={(e) => void save({ digestHourUtc: Number(e.target.value) })}
+                className="w-full h-8 px-2.5 rounded-[7px] bg-canvas border border-hairline text-[12.5px] text-primary outline-none tabular-nums"
+              >
+                {Array.from({ length: 24 }, (_, h) => (
+                  <option key={h} value={h}>
+                    {String(h).padStart(2, '0')}:00 UTC
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+
+        {slackConnected && (
+          <div className="space-y-1.5">
+            <label className="text-[11.5px] text-muted block" htmlFor="inbox-slack-channel">
+              Slack channel
+            </label>
+            <div className="flex gap-2">
+              <input
+                id="inbox-slack-channel"
+                value={slackChannel}
+                onChange={(e) => setSlackChannel(e.target.value)}
+                placeholder="#strata-updates"
+                className="flex-1 h-8 px-2.5 rounded-[7px] bg-canvas border border-hairline text-[12.5px] text-primary placeholder:text-muted outline-none focus:border-strong"
+              />
+              <button
+                type="button"
+                disabled={slackChannel === (prefs.slackChannel ?? '')}
+                onClick={() => void save({ slackChannel: slackChannel.trim() })}
+                className="h-8 px-3 rounded-[8px] border border-hairline text-[12px] text-secondary hover:text-primary cursor-pointer disabled:opacity-40"
+              >
+                Save
+              </button>
+            </div>
+          </div>
+        )}
+
+        {isOwner && (
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <button
+              type="button"
+              disabled={digestBusy}
+              onClick={async () => {
+                setDigestBusy(true);
+                setDigestNote(null);
+                try {
+                  const res = await post<{ ok: boolean; to?: string; error?: string }>('/api/inbox/digest/test', {});
+                  setDigestNote(res.ok ? `Sent test digest to ${res.to}.` : res.error ?? 'Could not send test digest.');
+                } catch (e) {
+                  setDigestNote(errText(e));
+                } finally {
+                  setDigestBusy(false);
+                }
+              }}
+              className="h-8 px-3 rounded-[8px] border border-hairline text-[12px] text-secondary hover:text-primary cursor-pointer disabled:opacity-40"
+            >
+              {digestBusy ? 'Sending...' : 'Send test digest'}
+            </button>
+            {digestNote && <span className="text-[12px] text-secondary">{digestNote}</span>}
+          </div>
+        )}
       </Section>
 
       <Section title="AI Briefing log" hint={log.length ? 'Open Inbox → AI Briefing to jump to items or override any ruling.' : 'None yet.'}>

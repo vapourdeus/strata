@@ -11,6 +11,8 @@ import type { AccountPool } from './runners/accounts';
 import type { MailService } from './access/mail';
 import type { GitHubClient } from './integrations/github';
 import type { PreviewManager } from './preview/manager';
+import { recordAudit } from './audit';
+import { actingMember } from './runners/accounts';
 
 export interface AppContext {
   config: Config;
@@ -35,6 +37,23 @@ export interface AppContext {
 export async function commit(ctx: AppContext, changes: Change[], origin?: string): Promise<Change[]> {
   const out = await ctx.store.apply(changes);
   ctx.hub.broadcast(out, origin);
+  const actorId = actingMember.getStore() ?? null;
+  for (const ch of out) {
+    const entityId = ch.op === 'upsert' ? ch.item.id : ch.id;
+    const projectId =
+      ch.collection === 'projects'
+        ? entityId
+        : ch.op === 'upsert'
+          ? ((ch.item as { projectId?: string }).projectId ?? null)
+          : null;
+    await recordAudit(ctx.store, {
+      actorId,
+      action: `entity.${ch.op}`,
+      collection: ch.collection,
+      entityId,
+      projectId,
+    }).catch(() => undefined);
+  }
   return out;
 }
 

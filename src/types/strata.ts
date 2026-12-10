@@ -40,7 +40,7 @@ export interface CanvasComment {
   attachments?: ChatAttachment[];
 }
 
-export type CanvasNodeKind = 'note' | 'wireframe' | 'visual' | 'file';
+export type CanvasNodeKind = 'note' | 'wireframe' | 'visual' | 'file' | 'frame';
 
 export type GeneratedFileFormat = 'pdf' | 'txt' | 'md' | 'csv' | 'html';
 
@@ -77,6 +77,8 @@ export interface CanvasNode {
   status?: 'generating' | 'ready' | 'error';
   x: number;
   y: number;
+  width?: number;
+  height?: number;
   votes: number;
   milestone: string;
   comments: CanvasComment[];
@@ -115,7 +117,7 @@ export interface CanvasRoomMessage {
   /** An AI reply still being written, or one that failed. */
   status?: 'thinking' | 'error';
   /** A card the AI thinks is worth adding; nothing is placed until someone presses Add to canvas. */
-  suggestedCard?: { kind: CanvasNodeKind; title: string; note: string };
+  suggestedCard?: { kind: Exclude<CanvasNodeKind, 'frame'>; title: string; note: string };
 }
 
 export interface DriveFileItem {
@@ -320,6 +322,23 @@ export interface TaskComment {
   body: string;
 }
 
+export interface TaskAiReviewFinding {
+  file?: string;
+  line?: number;
+  severity: 'high' | 'medium' | 'low';
+  note: string;
+}
+
+export interface TaskAiReview {
+  verdict: 'approve' | 'changes';
+  summary: string;
+  findings: TaskAiReviewFinding[];
+  reviewerRunnerId: AgentModelId;
+  reviewerName: string;
+  reviewedAt: string;
+  simulated?: boolean;
+}
+
 export interface TaskItem {
   id: string;
   projectId: ProjectId;
@@ -370,6 +389,12 @@ export interface TaskItem {
     summary: string;
     switchedTo?: AgentModelId;
   };
+  aiReview?: TaskAiReview;
+  /** Task IDs that must reach Done before this task can be dispatched. */
+  blockedBy?: string[];
+  /** Automatically dispatch this task when Ready and unblocked. */
+  autoRun?: boolean;
+  githubIssue?: { number: number; url: string; state: 'open' | 'closed' };
   startWeek: number;
   durationWeeks: number;
 }
@@ -415,7 +440,31 @@ export interface Project {
   isOnboarding: boolean;
   /** Appointed project head/lead who receives escalations by default; falls back to workspace owner. */
   leadMemberId?: MemberId;
+  /** Run an automatic second-model AI review when a task enters In review (defaults to true). */
+  aiReviewEnabled?: boolean;
+  /** Maximum number of concurrent auto-run agent tasks for this project (defaults to 2). */
+  maxConcurrentRuns?: number;
+  /** Optional per-project access list; guests only see projects where they are listed. */
+  access?: { memberId: string; role: 'editor' | 'viewer' }[];
+  /** Two-way GitHub issues sync configuration. */
+  issueSync?: { enabled: boolean; label?: string; lastSyncedAt?: string };
   cloudMirror: CloudMirrorConfig;
+}
+
+export type ScheduleCadence = 'hourly' | 'daily' | 'weekly';
+
+export interface AgentSchedule {
+  id: string;
+  projectId: ProjectId;
+  title: string;
+  prompt: string;
+  runnerId: AgentModelId;
+  cadence: ScheduleCadence;
+  hourUtc?: number;
+  dayOfWeek?: number;
+  enabled: boolean;
+  lastRunAt?: string;
+  nextRunAt: string;
 }
 
 export interface AgentRunnerStatus extends AgentRunner {
@@ -515,6 +564,9 @@ export interface InboxPrefs {
     escalate?: EscalateCategory[];
     handleTeammateQuestions?: boolean;
   };
+  emailDigest?: 'off' | 'immediate' | 'daily';
+  digestHourUtc?: number;
+  slackChannel?: string;
 }
 
 export type Change =

@@ -6,6 +6,7 @@ import { Section } from './ShareModal';
 
 interface ProjectRepoPanelProps {
   project: Project;
+  isOwner?: boolean;
   githubProvider?: ProviderStatus;
   onApplyChanges: (changes: Change[]) => void;
   onOpenConnectors: () => void;
@@ -20,6 +21,7 @@ const primaryBtn =
 
 export const ProjectRepoPanel: React.FC<ProjectRepoPanelProps> = ({
   project,
+  isOwner = true,
   githubProvider,
   onApplyChanges,
   onOpenConnectors,
@@ -29,6 +31,7 @@ export const ProjectRepoPanel: React.FC<ProjectRepoPanelProps> = ({
   const [repoName, setRepoName] = useState(project.name.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '') || 'strata-project');
   const [repoUrlInput, setRepoUrlInput] = useState('');
   const [previewCmd, setPreviewCmd] = useState(project.previewCommand ?? '');
+  const [maxConcurrent, setMaxConcurrent] = useState<string>(String(project.maxConcurrentRuns ?? 2));
   const [envFiles, setEnvFiles] = useState<{ name: string; content: string }[]>([]);
   const [envName, setEnvName] = useState('.env');
   const [envContent, setEnvContent] = useState('');
@@ -43,9 +46,10 @@ export const ProjectRepoPanel: React.FC<ProjectRepoPanelProps> = ({
 
   useEffect(() => {
     setPreviewCmd(project.previewCommand ?? '');
+    setMaxConcurrent(String(project.maxConcurrentRuns ?? 2));
     setRepoName(project.name.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '') || 'strata-project');
     void loadEnv();
-  }, [project.id, project.name, project.previewCommand, loadEnv]);
+  }, [project.id, project.name, project.previewCommand, project.maxConcurrentRuns, loadEnv]);
 
   const githubReady = !!githubProvider?.connected;
 
@@ -78,6 +82,26 @@ export const ProjectRepoPanel: React.FC<ProjectRepoPanelProps> = ({
       const res = await post<{ matched: number; changes: Change[] }>(`/api/projects/${encodeURIComponent(project.id)}/github/sync`, {});
       if (res.changes?.length) onApplyChanges(res.changes);
       setNotice(`Synced ${res.matched} pull request${res.matched === 1 ? '' : 's'}.`);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : (e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleSaveMaxConcurrent = async () => {
+    const parsed = Math.max(1, Math.min(20, Math.floor(Number(maxConcurrent) || 2)));
+    setBusy('concurrent');
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api<{ changes: Change[] }>(`/api/projects/${encodeURIComponent(project.id)}`, {
+        method: 'PATCH',
+        json: { maxConcurrentRuns: parsed },
+      });
+      if (res.changes?.length) onApplyChanges(res.changes);
+      setMaxConcurrent(String(parsed));
+      setNotice(`Saved concurrent run limit (${parsed}).`);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : (e as Error).message);
     } finally {
@@ -236,6 +260,36 @@ export const ProjectRepoPanel: React.FC<ProjectRepoPanelProps> = ({
             )}
           </div>
         )}
+      </Section>
+
+      <Section
+        title="Auto-run queue limit"
+        hint="Maximum number of automatic agent runs that can execute at the same time in this project."
+      >
+        <div className="flex items-center gap-2">
+          <input
+            type="number"
+            min={1}
+            max={20}
+            disabled={!isOwner}
+            aria-label="Max concurrent agent runs"
+            value={maxConcurrent}
+            onChange={(e) => setMaxConcurrent(e.target.value)}
+            className="w-24 h-8 px-3 rounded-[8px] bg-canvas border border-hairline text-[12.5px] font-mono tabular-nums text-primary outline-none focus:border-strong disabled:opacity-50"
+          />
+          {isOwner ? (
+            <button
+              type="button"
+              disabled={busy === 'concurrent' || Number(maxConcurrent) === (project.maxConcurrentRuns ?? 2)}
+              onClick={() => void handleSaveMaxConcurrent()}
+              className={ghostBtn}
+            >
+              {busy === 'concurrent' ? 'Saving...' : 'Save'}
+            </button>
+          ) : (
+            <span className="text-[12px] text-muted">Only the workspace owner can change this limit.</span>
+          )}
+        </div>
       </Section>
 
       <Section

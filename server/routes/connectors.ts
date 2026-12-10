@@ -4,7 +4,8 @@ import type { Change, ConnectorItem } from '../../src/types/strata';
 import { INITIAL_CONNECTORS } from '../../src/data/mockData';
 import { commit, type AppContext } from '../context';
 import { del, upsert } from '../db/store';
-import { ComposioBridge } from '../integrations/composio';
+import { requireOwner } from '../access/routes';
+import { COMPOSIO_APPS, ComposioBridge } from '../integrations/composio';
 import { McpClient } from '../integrations/mcpClient';
 import { approveTaskMerge, CONFLICT_RESUME_PROMPT, syncProjectPullRequests } from '../integrations/repoFlow';
 import { actorId } from '../inbox';
@@ -16,6 +17,12 @@ const NATIVE: Record<string, { provider: 'github' | 'google' | 'microsoft'; deta
   'conn-gdrive': { provider: 'google', detail: 'Two-way folder mirror for Files via Drive API v3 delta sync' },
   'conn-sharepoint': { provider: 'microsoft', detail: 'Two-way document library mirror via Microsoft Graph delta' },
 };
+
+/** A key in .env wins; otherwise the one the owner pasted in Connectors. */
+async function composioKey(ctx: AppContext): Promise<{ key?: string; fromEnv: boolean }> {
+  if (ctx.config.env.COMPOSIO_API_KEY) return { key: ctx.config.env.COMPOSIO_API_KEY, fromEnv: true };
+  return { key: (await ctx.auth.credential('composio'))?.accessToken ?? undefined, fromEnv: false };
+}
 
 /** Keep built-in connectors present on fresh installs and in step with real credentials (status is never just a toggle). */
 export async function refreshNativeConnectors(ctx: AppContext): Promise<void> {
@@ -45,8 +52,13 @@ export async function refreshNativeConnectors(ctx: AppContext): Promise<void> {
       const ready = s.connected || !!s.syncFolder;
       next = { ...row, kind: 'native', status: ready ? 'connected' : 'available', detail: s.syncFolder && !s.connected ? s.detail : s.connected ? `${native.detail}. ${s.detail}.` : `${native.detail}. ${s.detail}` };
     } else if (row.id === 'conn-composio') {
-      const on = !!ctx.config.env.COMPOSIO_API_KEY;
-      next = { ...row, kind: 'composio', status: on ? 'connected' : 'available', detail: on ? 'Composio bridge active via COMPOSIO_API_KEY' : 'Optional: set COMPOSIO_API_KEY in .env for 1-click OAuth to 250+ SaaS apps' };
+      const { key, fromEnv } = await composioKey(ctx);
+      next = {
+        ...row,
+        kind: 'composio',
+        status: key ? 'connected' : 'available',
+        detail: key ? `Composio bridge active${fromEnv ? ' via COMPOSIO_API_KEY' : ''}` : 'Optional: add a Composio API key for 1-click OAuth to 250+ SaaS apps',
+      };
     }
     if (next && (next.status !== row.status || next.detail !== row.detail || next.kind !== row.kind)) {
       const idx = changes.findIndex((ch) => ch.op === 'upsert' && ch.collection === 'connectors' && ch.item.id === next!.id);
@@ -62,8 +74,20 @@ export function connectorRoutes(ctx: AppContext) {
 
   /** Add an open-source MCP server by URL: handshake, list its tools, save it. */
   app.post('/connectors/mcp', async (c) => {
+    if (!requireOwner(c)) return c.json({ error: 'Only the workspace owner can add MCP servers' }, 403);
     const body = z.object({ url: z.string().url().max(500), name: z.string().max(60).optional(), token: z.string().max(500).optional() }).safeParse(await c.req.json().catch(() => null));
     if (!body.success) return c.json({ error: 'Enter a valid MCP server URL' }, 400);
+    const parsedUrl = new URL(body.data.url);
+    const host = parsedUrl.hostname.toLowerCase();
+    if (
+      (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') ||
+      host === '169.254.169.254' ||
+      host === 'metadata.google.internal' ||
+      host === 'metadata.goog' ||
+      host.startsWith('169.254.')
+    ) {
+      return c.json({ error: 'This MCP server address is not allowed' }, 400);
+    }
     const headers: Record<string, string> = body.data.token ? { authorization: `Bearer ${body.data.token}` } : {};
     let connector: ConnectorItem;
     try {
@@ -122,8 +146,72 @@ export function connectorRoutes(ctx: AppContext) {
     return c.json({ changes: await commit(ctx, [del('connectors', row.id)], c.req.header('x-strata-client')) });
   });
 
+  /** Paste a Composio API key. It is checked against Composio before it is saved. */
+  app.post('/connectors/composio/key', async (c) => {
+    if (!requireOwner(c)) return c.json({ error: 'Only the workspace owner can add the Composio key' }, 403);
+    if ((await composioKey(ctx)).fromEnv) return c.json({ error: 'COMPOSIO_API_KEY is set in .env. Change it there.' }, 409);
+    const body = z.object({ apiKey: z.string().trim().min(8).max(500) }).safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: 'Paste your Composio API key' }, 400);
+    try {
+      await new ComposioBridge(body.data.apiKey, ctx.fetch).toolkits(1);
+    } catch (e) {
+      return c.json({ error: `Composio did not accept that key: ${(e as Error).message}` }, 400);
+    }
+    await ctx.auth.saveCredential('composio', { method: 'api-key', accessToken: body.data.apiKey, refreshToken: null, expiresAt: null, account: null });
+    await refreshNativeConnectors(ctx);
+    return c.json({ ok: true });
+  });
+
+  app.delete('/connectors/composio/key', async (c) => {
+    if (!requireOwner(c)) return c.json({ error: 'Only the workspace owner can remove the Composio key' }, 403);
+    await ctx.auth.disconnect('composio');
+    await refreshNativeConnectors(ctx);
+    return c.json({ ok: true });
+  });
+
+  /** GitHub, GitLab, Slack, Google Drive and more, connected through Composio's sign-in pages. */
+  app.get('/connectors/composio/apps', async (c) => {
+    const bridge = new ComposioBridge((await composioKey(ctx)).key, ctx.fetch);
+    if (!bridge.enabled) return c.json({ enabled: false, apps: [] });
+    try {
+      const conns = await bridge.connections();
+      const apps = COMPOSIO_APPS.map((a) => {
+        const mine = conns.filter((x) => x.slug === a.slug);
+        const status = mine.some((x) => x.status === 'ACTIVE') ? 'connected' : mine.some((x) => x.status === 'INITIATED' || x.status === 'INITIALIZING') ? 'pending' : 'available';
+        return { ...a, status };
+      });
+      return c.json({ enabled: true, apps });
+    } catch (e) {
+      return c.json({ enabled: true, apps: [], error: (e as Error).message }, 502);
+    }
+  });
+
+  app.post('/connectors/composio/apps/:slug/connect', async (c) => {
+    if (!requireOwner(c)) return c.json({ error: 'Only the workspace owner can connect apps' }, 403);
+    const slug = c.req.param('slug');
+    if (!COMPOSIO_APPS.some((a) => a.slug === slug)) return c.json({ error: 'Unknown app' }, 404);
+    try {
+      const bridge = new ComposioBridge((await composioKey(ctx)).key, ctx.fetch);
+      const link = await bridge.connectLink(slug, `${ctx.config.publicUrl}/?connected=${encodeURIComponent(slug)}`);
+      return c.json({ url: link.url });
+    } catch (e) {
+      return c.json({ error: (e as Error).message }, 502);
+    }
+  });
+
+  app.delete('/connectors/composio/apps/:slug', async (c) => {
+    if (!requireOwner(c)) return c.json({ error: 'Only the workspace owner can disconnect apps' }, 403);
+    try {
+      const bridge = new ComposioBridge((await composioKey(ctx)).key, ctx.fetch);
+      for (const conn of await bridge.connections()) if (conn.slug === c.req.param('slug')) await bridge.disconnect(conn.id);
+      return c.json({ ok: true });
+    } catch (e) {
+      return c.json({ error: (e as Error).message }, 502);
+    }
+  });
+
   app.get('/connectors/composio/toolkits', async (c) => {
-    const bridge = new ComposioBridge(ctx.config.env.COMPOSIO_API_KEY, ctx.fetch);
+    const bridge = new ComposioBridge((await composioKey(ctx)).key, ctx.fetch);
     if (!bridge.enabled) return c.json({ enabled: false, toolkits: [] });
     try {
       return c.json({ enabled: true, toolkits: await bridge.toolkits() });

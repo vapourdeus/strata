@@ -1,6 +1,25 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, FileCode, ArrowUp, X } from 'lucide-react';
+import { ArrowLeft, FileCode, ArrowUp, X, GitCompare, RefreshCw } from 'lucide-react';
 import { BlueprintDoc, Project } from '../../types/strata';
+import { api } from '../../lib/api';
+
+interface DriftResponse {
+  hasRepo: boolean;
+  repoPath?: string;
+  message?: string;
+  drift: {
+    missingPaths: string[];
+    unmappedDirs: { dir: string; fileCount: number }[];
+    summary: {
+      totalBlueprintPaths: number;
+      mappedCount: number;
+      missingCount: number;
+      unmappedDirCount: number;
+      totalRepoFiles: number;
+      inSync: boolean;
+    };
+  } | null;
+}
 
 interface BlueprintsViewProps {
   project: Project;
@@ -24,16 +43,68 @@ export const BlueprintsView: React.FC<BlueprintsViewProps> = ({
   const [showMermaidSource, setShowMermaidSource] = useState(false);
   const [askInput, setAskInput] = useState('');
   const [focusedComponent, setFocusedComponent] = useState<string | null>(null);
+  const [driftOpen, setDriftOpen] = useState(false);
+  const [driftLoading, setDriftLoading] = useState(false);
+  const [driftError, setDriftError] = useState<string | null>(null);
+  const [driftData, setDriftData] = useState<DriftResponse | null>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+
+  const loadDrift = async () => {
+    setDriftLoading(true);
+    setDriftError(null);
+    try {
+      const res = await api<DriftResponse>(`/api/projects/${encodeURIComponent(project.id)}/blueprints/drift`);
+      setDriftData(res);
+    } catch (e) {
+      setDriftError((e as Error).message || 'Could not check blueprint drift');
+    } finally {
+      setDriftLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    setDriftData(null);
+    setDriftError(null);
+    if (driftOpen) void loadDrift();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.id]);
+
+  useEffect(() => {
+    if (driftOpen && !driftData && !driftLoading) {
+      void loadDrift();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [driftOpen]);
+
+  const askAgentToUpdateBlueprint = () => {
+    const report = driftData?.drift;
+    const parts: string[] = [`Update the architecture blueprint for ${project.name} to match the current repository.`];
+    if (report?.missingPaths.length) {
+      parts.push(`Missing blueprint paths: ${report.missingPaths.slice(0, 12).join(', ')}.`);
+    }
+    if (report?.unmappedDirs.length) {
+      parts.push(
+        `Unmapped source directories: ${report.unmappedDirs
+          .slice(0, 12)
+          .map((d) => `${d.dir}/ (${d.fileCount} files)`)
+          .join(', ')}.`
+      );
+    }
+    onAskAboutBlueprint(parts.join(' '), 'Blueprint drift');
+  };
 
   useEffect(() => {
     if (selectedId && blueprints.some((b) => b.id === selectedId)) {
       setActiveDocId(selectedId);
       setTab('documents');
-    } else if (!blueprints.some((b) => b.id === activeDocId)) {
+    }
+  }, [selectedId]);
+
+  useEffect(() => {
+    if (!blueprints.some((b) => b.id === activeDocId)) {
       setActiveDocId(blueprints[0]?.id || '');
     }
-  }, [selectedId, blueprints, activeDocId]);
+  }, [blueprints, activeDocId]);
 
   useEffect(() => {
     try {
@@ -116,23 +187,47 @@ export const BlueprintsView: React.FC<BlueprintsViewProps> = ({
           </div>
         </div>
 
-        {tab === 'floorplan' && (
-          <span className="text-[12px] text-muted hidden sm:inline">
-            Double-click any box to zoom inside, or use the Ask bar on the map
-          </span>
-        )}
+        <div className="flex items-center gap-2 shrink-0">
+          {tab === 'floorplan' && (
+            <span className="text-[12px] text-muted hidden lg:inline">
+              Double-click any box to zoom inside, or use the Ask bar on the map
+            </span>
+          )}
 
-        {tab === 'mermaid' && (
+          {tab === 'mermaid' && (
+            <button
+              type="button"
+              disabled={!activeDoc}
+              onClick={() => setShowMermaidSource((v) => !v)}
+              className="h-7 px-2.5 rounded-[6px] bg-surface border border-hairline hover:border-strong text-[12px] text-secondary hover:text-primary cursor-pointer disabled:opacity-40 disabled:cursor-default"
+            >
+              {showMermaidSource ? 'Hide Mermaid code' : 'View Mermaid code'}
+            </button>
+          )}
+
           <button
             type="button"
-            disabled={!activeDoc}
-            onClick={() => setShowMermaidSource((v) => !v)}
-            className="h-7 px-2.5 rounded-[6px] bg-surface border border-hairline hover:border-strong text-[12px] text-secondary hover:text-primary cursor-pointer disabled:opacity-40 disabled:cursor-default"
+            aria-pressed={driftOpen}
+            onClick={() => setDriftOpen((v) => !v)}
+            className={`h-7 px-2.5 rounded-[6px] border flex items-center gap-1.5 text-[12px] cursor-pointer ${
+              driftOpen
+                ? 'bg-selected border-strong text-primary font-medium'
+                : 'bg-surface border-hairline hover:border-strong text-secondary hover:text-primary'
+            }`}
           >
-            {showMermaidSource ? 'Hide Mermaid code' : 'View Mermaid code'}
+            <GitCompare className="w-3.5 h-3.5" strokeWidth={1.5} />
+            <span>Drift</span>
+            {driftData?.drift && !driftData.drift.summary.inSync && (
+              <span className="font-mono tabular-nums text-[11px] text-primary">
+                {driftData.drift.summary.missingCount + driftData.drift.summary.unmappedDirCount}
+              </span>
+            )}
           </button>
-        )}
+        </div>
       </div>
+
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
 
       {/* 1. Embedded interactive Floorplan map + Floating Fast Ask Bar */}
       {tab === 'floorplan' && (
@@ -387,7 +482,7 @@ export const BlueprintsView: React.FC<BlueprintsViewProps> = ({
                   <div className="text-[12px] font-mono text-muted mb-1">
                     {activeDoc.id} · {activeDoc.category}
                   </div>
-                  <h1 className="text-[22px] font-semibold text-primary">{activeDoc.title}</h1>
+                  <h1 className="text-[22px] font-medium text-primary">{activeDoc.title}</h1>
                   <p className="text-[14px] text-secondary mt-2 leading-relaxed">{activeDoc.summary}</p>
                 </div>
 
@@ -411,6 +506,134 @@ export const BlueprintsView: React.FC<BlueprintsViewProps> = ({
           </div>
         </div>
       )}
+      </div>
+
+      {/* Blueprint drift detection panel */}
+      {driftOpen && (
+        <aside className="w-[340px] max-md:w-full shrink-0 border-l border-hairline bg-surface/40 flex flex-col min-h-0">
+          <div className="h-11 px-4 border-b border-hairline flex items-center justify-between shrink-0">
+            <span className="text-[13px] font-medium text-primary">Blueprint drift</span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                aria-label="Refresh drift report"
+                onClick={() => void loadDrift()}
+                disabled={driftLoading}
+                className="w-7 h-7 rounded-[6px] hover-surface flex items-center justify-center text-muted hover:text-primary cursor-pointer disabled:opacity-40"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${driftLoading ? 'animate-spin' : ''}`} strokeWidth={1.5} />
+              </button>
+              <button
+                type="button"
+                aria-label="Close drift panel"
+                onClick={() => setDriftOpen(false)}
+                className="w-7 h-7 rounded-[6px] hover-surface flex items-center justify-center text-muted hover:text-primary cursor-pointer"
+              >
+                <X className="w-4 h-4" strokeWidth={1.5} />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-4 space-y-4 min-h-0">
+            {driftLoading && !driftData ? (
+              <div className="text-[12.5px] text-muted">Scanning repository files...</div>
+            ) : driftError ? (
+              <div className="p-3 rounded-[8px] bg-surface border border-strong text-[12.5px] text-primary">
+                {driftError}
+              </div>
+            ) : !driftData?.hasRepo || !driftData.drift ? (
+              <div className="text-[12.5px] text-muted leading-relaxed">
+                {driftData?.message || 'Link a local repository to compare blueprint paths against repository files.'}
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="p-2.5 rounded-[8px] bg-surface border border-hairline">
+                    <div className="text-[11px] text-muted">Mapped</div>
+                    <div className="text-[16px] font-medium text-primary tabular-nums mt-0.5">
+                      {driftData.drift.summary.mappedCount}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-[8px] bg-surface border border-hairline">
+                    <div className="text-[11px] text-muted">Missing</div>
+                    <div className="text-[16px] font-medium text-primary tabular-nums mt-0.5">
+                      {driftData.drift.summary.missingCount}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-[8px] bg-surface border border-hairline">
+                    <div className="text-[11px] text-muted">Unmapped</div>
+                    <div className="text-[16px] font-medium text-primary tabular-nums mt-0.5">
+                      {driftData.drift.summary.unmappedDirCount}
+                    </div>
+                  </div>
+                </div>
+
+                {driftData.drift.summary.inSync ? (
+                  <div className="p-3 rounded-[8px] bg-surface border border-hairline text-[12.5px] text-secondary">
+                    All blueprint paths exist and every top-level source directory is mapped.
+                  </div>
+                ) : (
+                  <>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[12px] text-muted">
+                        <span>Missing component paths</span>
+                        <span className="font-mono tabular-nums">{driftData.drift.missingPaths.length}</span>
+                      </div>
+                      {driftData.drift.missingPaths.length === 0 ? (
+                        <div className="text-[12px] text-muted">None</div>
+                      ) : (
+                        <div className="space-y-1">
+                          {driftData.drift.missingPaths.map((p) => (
+                            <div
+                              key={p}
+                              className="px-2.5 py-1.5 rounded-[6px] bg-surface border border-hairline font-mono text-[11.5px] text-primary break-all"
+                            >
+                              {p}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[12px] text-muted">
+                        <span>Unmapped source directories</span>
+                        <span className="font-mono tabular-nums">{driftData.drift.unmappedDirs.length}</span>
+                      </div>
+                      {driftData.drift.unmappedDirs.length === 0 ? (
+                        <div className="text-[12px] text-muted">None</div>
+                      ) : (
+                        <div className="space-y-1">
+                          {driftData.drift.unmappedDirs.map((d) => (
+                            <div
+                              key={d.dir}
+                              className="px-2.5 py-1.5 rounded-[6px] bg-surface border border-hairline flex items-center justify-between gap-2 text-[12px]"
+                            >
+                              <span className="font-mono text-primary truncate">{d.dir}/</span>
+                              <span className="font-mono tabular-nums text-[11px] text-muted shrink-0">
+                                {d.fileCount} {d.fileCount === 1 ? 'file' : 'files'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={askAgentToUpdateBlueprint}
+                  className="w-full h-8 px-3 rounded-[8px] btn-primary text-[12px] font-medium cursor-pointer"
+                >
+                  Ask agent to update the blueprint
+                </button>
+              </>
+            )}
+          </div>
+        </aside>
+      )}
+      </div>
     </div>
   );
 };

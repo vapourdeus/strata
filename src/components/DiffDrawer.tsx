@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { FileCode, X } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 
@@ -21,35 +21,19 @@ export const DiffDrawer: React.FC<{
   taskTitle: string;
   onClose: () => void;
 }> = ({ taskId, taskTitle, onClose }) => {
-  const [data, setData] = useState<DiffPayload | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [range, setRange] = useState<string | null>(null);
 
   useEffect(() => {
-    let active = true;
-    setLoading(true);
-    setError(null);
-    api<DiffPayload>(`/api/tasks/${encodeURIComponent(taskId)}/diff`)
-      .then((res) => {
-        if (active) setData(res);
-      })
-      .catch((e) => {
-        if (active) setError(e instanceof ApiError ? e.message : (e as Error).message);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+    setRange(null);
+  }, [taskId]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
-    return () => {
-      active = false;
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [taskId, onClose]);
-
-  const lines = (data?.diff || '').split(/\r?\n/);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   return (
     <div
@@ -67,24 +51,57 @@ export const DiffDrawer: React.FC<{
           <div className="min-w-0 flex items-center gap-2">
             <FileCode className="w-4 h-4 text-secondary shrink-0" strokeWidth={1.5} />
             <span className="text-[13.5px] font-medium text-primary truncate">{taskTitle}</span>
-            {data && (
-              <span className="text-[11.5px] font-mono text-muted shrink-0">
-                {data.base}...{data.branch}
-              </span>
-            )}
+            {range && <span className="text-[11.5px] font-mono text-muted shrink-0">{range}</span>}
           </div>
           <button type="button" onClick={onClose} aria-label="Close diff" className="text-muted hover:text-primary cursor-pointer">
             <X className="w-4 h-4" strokeWidth={1.5} />
           </button>
         </div>
+        <DiffBody taskId={taskId} onLoaded={(d) => setRange(`${d.base}...${d.branch}`)} />
+      </div>
+    </div>
+  );
+};
 
+/** Changed files and unified diff for a task branch; used by the drawer and the Diff surface. */
+export const DiffBody: React.FC<{ taskId: string; onLoaded?: (d: DiffPayload) => void }> = ({ taskId, onLoaded }) => {
+  const [data, setData] = useState<DiffPayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const loadedRef = useRef(onLoaded);
+  loadedRef.current = onLoaded;
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(null);
+    api<DiffPayload>(`/api/tasks/${encodeURIComponent(taskId)}/diff`)
+      .then((res) => {
+        if (!active) return;
+        setData(res);
+        loadedRef.current?.(res);
+      })
+      .catch((e) => {
+        if (active) setError(e instanceof ApiError ? e.message : (e as Error).message);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [taskId]);
+
+  const lines = (data?.diff || '').split(/\r?\n/);
+
+  return (
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {loading && <div className="text-[12.5px] text-muted">Loading changes...</div>}
           {error && <div className="text-[12.5px] text-red-400 border-l-2 border-red-400 pl-2.5">{error}</div>}
           {!loading && !error && data && (
             <>
               <div className="space-y-1.5">
-                <div className="text-[12px] font-medium text-primary">
+                <div className="text-[12px] font-medium text-primary tabular-nums">
                   Changed files ({data.files.length})
                 </div>
                 {data.files.length === 0 ? (
@@ -130,7 +147,5 @@ export const DiffDrawer: React.FC<{
             </>
           )}
         </div>
-      </div>
-    </div>
   );
 };

@@ -1,5 +1,5 @@
 /* Repository layer: maps the frontend entity shapes in src/types/strata.ts onto SQLite rows. */
-import { asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray } from 'drizzle-orm';
 import type { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import type { Change, CollectionMap, CollectionName } from '../../src/types/strata';
 import type { Db } from './client';
@@ -71,6 +71,10 @@ const DESCS: Record<CollectionName, CollectionDesc> = {
         'milestones',
         'isOnboarding',
         'leadMemberId',
+        'aiReviewEnabled',
+        'maxConcurrentRuns',
+        'access',
+        'issueSync',
         'cloudMirror',
       ]),
     fromRow: (r) => clean(r),
@@ -98,6 +102,8 @@ const DESCS: Record<CollectionName, CollectionDesc> = {
         'status',
         'x',
         'y',
+        'width',
+        'height',
         'votes',
         'milestone',
       ]),
@@ -279,6 +285,10 @@ const DESCS: Record<CollectionName, CollectionDesc> = {
         'branch',
         'pr',
         'handoffNote',
+        'aiReview',
+        'blockedBy',
+        'autoRun',
+        'githubIssue',
         'startWeek',
         'durationWeeks',
       ]),
@@ -332,8 +342,9 @@ export const isCollection = (name: string): name is CollectionName => name in DE
 /** Fields that live only on the server and are never sent to browsers. */
 const SERVER_ONLY: Partial<Record<CollectionName, string[]>> = { threads: ['worktreePath'] };
 
-let orderCounter = 0;
-const nextOrder = () => Date.now() * 10 + (orderCounter++ % 10);
+// Strictly increasing: a wrapping per-ms counter reordered rows written in the same millisecond.
+let lastOrder = 0;
+const nextOrder = () => (lastOrder = Math.max(lastOrder + 1, Date.now() * 10));
 
 export class Store {
   constructor(readonly db: Db) {}
@@ -386,8 +397,9 @@ export class Store {
     const d = DESCS[name];
     const entity = item as Row;
     const row = d.toRow(entity);
-    // Keep server-only columns when a browser sends the entity back without them.
-    for (const k of SERVER_ONLY[name] ?? []) if (row[k] === null) delete row[k];
+    // Keep server-only columns when a browser sends the entity back without them,
+    // while allowing internal server callers to explicitly clear them (e.g. `{ ...t, worktreePath: undefined }`).
+    for (const k of SERVER_ONLY[name] ?? []) if (row[k] === null && !(k in entity)) delete row[k];
     const { id: _id, ...updateSet } = row;
     const stmts: any[] = [
       this.db
@@ -410,6 +422,77 @@ export class Store {
     const stmts: any[] = [this.db.delete(d.table as any).where(eq((d.table as any).id, id))];
     for (const child of d.children ?? []) {
       stmts.push(this.db.delete(child.table as any).where(eq(child.table[child.fk], id)));
+    }
+    await this.db.batch(stmts as [any, ...any[]]);
+  }
+
+  /** Strip server-only fields before sending an entity over HTTP or WebSocket. */
+  stripServerOnly<K extends CollectionName>(name: K, item: CollectionMap[K] | Row): CollectionMap[K] {
+    const drop = SERVER_ONLY[name] ?? [];
+    return (drop.length ? clean(item as Row, drop) : item) as CollectionMap[K];
+  }
+
+  /** Insert a single child row without deleting or rewriting sibling rows. */
+  async appendChild<K extends CollectionName>(
+    collection: K,
+    parentId: string,
+    childKey: string,
+    item: Row,
+    parentPatch?: Row
+  ): Promise<void> {
+    const d = DESCS[collection];
+    const child = d.children?.find((c) => c.key === childKey);
+    if (!child) throw new Error(`Unknown child "${childKey}" on collection "${collection}"`);
+    const stmts: any[] = [
+      this.db
+        .insert(child.table as any)
+        .values(child.toRow(item, parentId, nextOrder()))
+        .onConflictDoNothing(),
+    ];
+    if (parentPatch && Object.keys(parentPatch).length > 0) {
+      const full = d.toRow(parentPatch);
+      const patchSet: Row = {};
+      for (const k of Object.keys(parentPatch)) {
+        if (k in full && k !== 'id') patchSet[k] = full[k];
+      }
+      if (Object.keys(patchSet).length > 0) {
+        stmts.push(this.db.update(d.table as any).set(patchSet).where(eq((d.table as any).id, parentId)));
+      }
+    }
+    await this.db.batch(stmts as [any, ...any[]]);
+  }
+
+  /** Update a single child row in place without touching sibling rows or sortOrder. */
+  async updateChild<K extends CollectionName>(
+    collection: K,
+    parentId: string,
+    childKey: string,
+    childId: string,
+    item: Row,
+    parentPatch?: Row
+  ): Promise<void> {
+    const d = DESCS[collection];
+    const child = d.children?.find((c) => c.key === childKey);
+    if (!child) throw new Error(`Unknown child "${childKey}" on collection "${collection}"`);
+    const row = child.toRow({ ...item, id: childId }, parentId, 0);
+    delete row.id;
+    delete row.sortOrder;
+    delete row[child.fk];
+    const stmts: any[] = [
+      this.db
+        .update(child.table as any)
+        .set(row)
+        .where(and(eq(child.table.id, childId), eq(child.table[child.fk], parentId))),
+    ];
+    if (parentPatch && Object.keys(parentPatch).length > 0) {
+      const full = d.toRow(parentPatch);
+      const patchSet: Row = {};
+      for (const k of Object.keys(parentPatch)) {
+        if (k in full && k !== 'id') patchSet[k] = full[k];
+      }
+      if (Object.keys(patchSet).length > 0) {
+        stmts.push(this.db.update(d.table as any).set(patchSet).where(eq((d.table as any).id, parentId)));
+      }
     }
     await this.db.batch(stmts as [any, ...any[]]);
   }
