@@ -82,6 +82,26 @@
   .font-mono {
     font-family: var(--font-mono);
   }
+
+  :root {
+    color-scheme: light;
+  }
+  .dark {
+    color-scheme: dark;
+  }
+
+  /* Native selects render in the system theme (white on Linux desktop), so draw them ourselves. */
+  select {
+    appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%238b8b93' stroke-width='1.5'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 8px center;
+    padding-right: 24px !important;
+  }
+  select option {
+    background-color: var(--bg-elevated);
+    color: var(--text-primary);
+  }
 }
 
 .tabular-nums {

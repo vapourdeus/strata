@@ -111,11 +111,22 @@ export class AuthService {
 
   async credential(provider: string): Promise<CredentialRow | undefined> {
     const [row] = await this.store.db.select().from(providerCredentials).where(eq(providerCredentials.provider, provider));
-    return row;
+    if (!row) return undefined;
+    return {
+      ...row,
+      accessToken: row.accessToken ? decryptSecret(row.accessToken, this.config.dataDir, this.config.env.STRATA_SECRET_KEY) : null,
+      refreshToken: row.refreshToken ? decryptSecret(row.refreshToken, this.config.dataDir, this.config.env.STRATA_SECRET_KEY) : null,
+    };
   }
 
   async saveCredential(provider: string, data: Omit<CredentialRow, 'provider'>): Promise<void> {
-    const row = { provider, ...data, updatedAt: new Date().toISOString() };
+    const row = {
+      provider,
+      ...data,
+      accessToken: data.accessToken ? encryptSecret(data.accessToken, this.config.dataDir, this.config.env.STRATA_SECRET_KEY) : null,
+      refreshToken: data.refreshToken ? encryptSecret(data.refreshToken, this.config.dataDir, this.config.env.STRATA_SECRET_KEY) : null,
+      updatedAt: new Date().toISOString(),
+    };
     await this.store.db
       .insert(providerCredentials)
       .values(row)
@@ -313,6 +324,9 @@ async function defaultDetectCli(cli: string): Promise<{ ok: boolean; version: st
 const PROVIDER_KEYS: ProviderKey[] = ['claude', 'codex', 'gemini', 'github', 'google', 'microsoft'];
 const isProvider = (k: string): k is ProviderKey => (PROVIDER_KEYS as string[]).includes(k);
 
+import { decryptSecret, encryptSecret } from '../crypto';
+import { requireOwner } from '../access/routes';
+
 export function authRoutes(auth: AuthService, store: Store, config: Config) {
   const app = new Hono();
 
@@ -328,6 +342,7 @@ export function authRoutes(auth: AuthService, store: Store, config: Config) {
 
   /** One click: reuse a signed-in CLI session (claude, codex, gemini, gh). */
   app.post('/:provider/cli', async (c) => {
+    if (!requireOwner(c)) return c.json({ error: 'Only the workspace owner can change workspace providers' }, 403);
     const key = c.req.param('provider');
     if (!isProvider(key) || key === 'google' || key === 'microsoft') return c.json({ error: 'No CLI session for this provider' }, 400);
     const cliName = key === 'github' ? 'gh' : AI_PROVIDERS[key].cli;
@@ -339,6 +354,7 @@ export function authRoutes(auth: AuthService, store: Store, config: Config) {
   });
 
   app.post('/:provider/key', async (c) => {
+    if (!requireOwner(c)) return c.json({ error: 'Only the workspace owner can change workspace providers' }, 403);
     const key = c.req.param('provider');
     if (!isProvider(key)) return c.json({ error: 'Unknown provider' }, 400);
     const { apiKey } = (await c.req.json().catch(() => ({}))) as { apiKey?: string };
@@ -348,11 +364,13 @@ export function authRoutes(auth: AuthService, store: Store, config: Config) {
   });
 
   app.post('/:provider/disconnect', async (c) => {
+    if (!requireOwner(c)) return c.json({ error: 'Only the workspace owner can disconnect workspace providers' }, 403);
     await auth.disconnect(c.req.param('provider'));
     return c.json({ providers: await auth.status() });
   });
 
   app.get('/:provider/start', (c) => {
+    if (!requireOwner(c)) return c.json({ error: 'Only the workspace owner can connect workspace providers' }, 403);
     const key = c.req.param('provider');
     if (key !== 'github' && key !== 'google' && key !== 'microsoft') return c.json({ error: 'OAuth is not available for this provider' }, 400);
     if (!auth.oauthConfigured(key)) {

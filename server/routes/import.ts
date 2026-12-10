@@ -4,6 +4,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import type { AgentThread, BlueprintDoc, CanvasBoard, Change, ContextDoc, HumanChannel, InboxItem, Member, Project, TaskItem } from '../../src/types/strata';
 import { background, commit, type AppContext } from '../context';
+import { requireOwner } from '../access/routes';
 import { reserveTaskIds } from '../taskIds';
 import { upsert } from '../db/store';
 import { compileRepo } from '../floorplan/compiler';
@@ -181,6 +182,9 @@ export function importRoutes(ctx: AppContext) {
     if (!body.success) return c.json({ error: 'Enter a repository URL or folder path' }, 400);
     const bundle = parseBundle(body.data.bundle ?? '');
     const gh = parseRepo(body.data.source);
+    if (!gh && !requireOwner(c)) {
+      return c.json({ error: 'Only the workspace owner can import a local folder from the server' }, 403);
+    }
     const baseName = body.data.name?.trim() || bundle.projectName || (gh ? gh.repo : path.basename(path.resolve(body.data.source))) || 'Imported project';
     const existing = new Set((await ctx.store.all('projects')).map((p) => p.id));
     let id = slugify(baseName, 40);

@@ -33,7 +33,7 @@ export interface BranchDiff {
 
 const DEFAULT_AUTHOR: GitAuthor = { name: 'Strata', email: 'strata@localhost' };
 
-function gitEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
+export function gitEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', ...(extra ?? {}) };
   // Never let an outer repo's git hook env hijack worktree operations while keeping GIT_CONFIG_* intact.
   delete env.GIT_DIR;
@@ -78,7 +78,7 @@ function scrubToken(text: string, token?: string): string {
   return text.split(token).join('***').split(encodeURIComponent(token)).join('***');
 }
 
-function authorArgs(author?: Partial<GitAuthor>): string[] {
+export function authorArgs(author?: Partial<GitAuthor>): string[] {
   const name = author?.name?.trim() || DEFAULT_AUTHOR.name;
   const email = author?.email?.trim() || DEFAULT_AUTHOR.email;
   return ['-c', `user.name=${name}`, '-c', `user.email=${email}`];

@@ -27,6 +27,10 @@ COPY src/data ./src/data
 COPY src/lib ./src/lib
 COPY vendor ./vendor
 COPY tsconfig.json ./
+# Optional: the Claude and Codex CLIs, so people on a server can use Sign in with ChatGPT and
+# Claude subscription tokens. Build with --build-arg AI_CLIS=true (or AI_CLIS=true in deploy/.env).
+ARG AI_CLIS=false
+RUN if [ "$AI_CLIS" = "true" ]; then npm install -g @anthropic-ai/claude-code @openai/codex && npm cache clean --force; fi
 RUN mkdir -p /app/data && chown -R node:node /app
 USER node
 VOLUME ["/app/data"]

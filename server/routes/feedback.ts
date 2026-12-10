@@ -4,6 +4,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import type { ContextDoc, FeedbackItem, Project, TaskItem } from '../../src/types/strata';
 import { commit, type AppContext } from '../context';
+import { actorId, ownerMemberId } from '../inbox';
 import { reserveTaskIds } from '../taskIds';
 import { apiKeys } from '../db/schema';
 import { upsert } from '../db/store';
@@ -42,7 +43,9 @@ export function feedbackRoutes(ctx: AppContext) {
     if (!row) {
       if (!(await ctx.store.get('projects', projectId))) return c.json({ error: 'Project not found' }, 404);
       row = { id: `key-${projectId}`, projectId, label: 'Default reporting key', key: `strata_${randomBytes(18).toString('hex')}`, createdAt: new Date().toISOString() };
-      await ctx.store.db.insert(apiKeys).values(row);
+      await ctx.store.db.insert(apiKeys).values(row).onConflictDoNothing();
+      const [saved] = await ctx.store.db.select().from(apiKeys).where(eq(apiKeys.projectId, projectId));
+      if (saved) row = saved;
     }
     return c.json({ key: row.key, endpoint: '/v2/reporting-api/feedback' });
   });
@@ -59,7 +62,9 @@ export function feedbackRoutes(ctx: AppContext) {
     const item = (await ctx.store.get('feedback', c.req.param('id'))) as FeedbackItem | undefined;
     if (!item) return c.json({ error: 'Feedback not found' }, 404);
     const { assigneeId } = (await c.req.json().catch(() => ({}))) as { assigneeId?: string };
-    const project = (await ctx.store.get('projects', item.projectId)) as Project;
+    const project = (await ctx.store.get('projects', item.projectId)) as Project | undefined;
+    if (!project) return c.json({ error: 'Project not found' }, 404);
+    const defaultAssignee = assigneeId ?? (await actorId(ctx, c)) ?? (await ownerMemberId(ctx)) ?? '';
     const { ids, release } = await reserveTaskIds(ctx, 1);
     try {
       const task: TaskItem = {
@@ -68,7 +73,7 @@ export function feedbackRoutes(ctx: AppContext) {
         title: (item.quote || item.content).slice(0, 80),
         milestone: project.milestones[1] ?? project.milestones[0] ?? '',
         status: 'Ready',
-        assigneeId: (assigneeId ?? 'jaime') as TaskItem['assigneeId'],
+        assigneeId: defaultAssignee as TaskItem['assigneeId'],
         dueDate: isoDate(10),
         description: item.content,
         checklist: [{ id: `ck-${item.id}`, text: `Resolve report ${item.id}`, done: false }],

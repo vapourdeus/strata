@@ -93,6 +93,87 @@ export function streamLines(
   });
 }
 
+/** Run a command with streaming bounded output and process-group kill on timeout so child processes never orphan. */
+export function runBounded(
+  cmd: string,
+  args: string[],
+  opts: { cwd?: string; timeoutMs?: number; maxOutput?: number; env?: NodeJS.ProcessEnv } = {}
+): Promise<{ code: number; output: string; timedOut: boolean }> {
+  const maxOutput = opts.maxOutput ?? 200_000;
+  const timeoutMs = opts.timeoutMs ?? 60_000;
+  const isPosix = process.platform !== 'win32';
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(cmd, args, {
+        cwd: opts.cwd,
+        env: opts.env,
+        detached: isPosix,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (e) {
+      resolve({ code: 127, output: String(e), timedOut: false });
+      return;
+    }
+
+    let out = '';
+    let timedOut = false;
+    let settled = false;
+    const append = (chunk: string) => {
+      out += chunk;
+      if (out.length > maxOutput * 2) out = out.slice(-maxOutput);
+    };
+    const killTree = () => {
+      if (!child.pid) return;
+      if (isPosix) {
+        try {
+          process.kill(-child.pid, 'SIGTERM');
+        } catch {
+          try {
+            child.kill('SIGTERM');
+          } catch {
+            /* already exited */
+          }
+        }
+        setTimeout(() => {
+          try {
+            if (child.pid) process.kill(-child.pid, 'SIGKILL');
+          } catch {
+            /* already exited */
+          }
+        }, 1500).unref();
+      } else {
+        execFile('taskkill', ['/T', '/F', '/PID', String(child.pid)], { windowsHide: true }, () => undefined);
+      }
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killTree();
+    }, timeoutMs);
+
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    child.stdout?.on('data', append);
+    child.stderr?.on('data', append);
+
+    const finish = (code: number) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const finalOut = timedOut ? `${out.slice(-maxOutput)}\n[Timed out after ${Math.round(timeoutMs / 1000)}s]` : out.slice(-maxOutput);
+      resolve({ code, output: finalOut, timedOut });
+    };
+
+    child.on('error', (e) => {
+      append(String(e));
+      finish(127);
+    });
+    child.on('close', (code) => finish(timedOut ? 124 : (code ?? 1)));
+  });
+}
+
 export const nowLabel = () => 'Just now';
 
 export const isoDate = (offsetDays = 0) => {

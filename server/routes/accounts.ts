@@ -134,7 +134,7 @@ export function accountRoutes(
     const a = await ctx.accounts.get(c.req.param('id'));
     if (!a || a.kind !== 'codex-home' || !a.home) return c.json({ error: 'Account not found' }, 404);
     const me = await actorId(ctx, c);
-    if (a.memberId && a.memberId !== me && !(await isOwner(me))) return c.json({ error: 'Only its owner can sign this account in' }, 403);
+    if (a.memberId !== me && !(await isOwner(me))) return c.json({ error: 'Only its owner can sign this account in' }, 403);
     fs.mkdirSync(a.home, { recursive: true });
     const state: { state: 'waiting' | 'done' | 'failed'; url?: string; code?: string; error?: string } = { state: 'waiting' };
     logins.set(a.id, state);
@@ -159,7 +159,10 @@ export function accountRoutes(
 
   app.get('/ai-accounts/:id/codex-login', async (c) => {
     const a = await ctx.accounts.get(c.req.param('id'));
-    if (a && ctx.accounts.view(a).ready) return c.json({ state: 'done' });
+    if (!a) return c.json({ error: 'Account not found' }, 404);
+    const me = await actorId(ctx, c);
+    if (a.memberId !== me && !(await isOwner(me))) return c.json({ error: 'Only its owner can view this sign-in' }, 403);
+    if (ctx.accounts.view(a).ready) return c.json({ state: 'done' });
     const s = logins.get(c.req.param('id'));
     return c.json(s ?? { state: 'idle' });
   });
@@ -169,7 +172,7 @@ export function accountRoutes(
     const a = await ctx.accounts.get(c.req.param('id'));
     if (!a || a.kind !== 'claude-token') return c.json({ error: 'Account not found' }, 404);
     const me = await actorId(ctx, c);
-    if (a.memberId && a.memberId !== me && !(await isOwner(me))) return c.json({ error: 'Only its owner can sign this account in' }, 403);
+    if (a.memberId !== me && !(await isOwner(me))) return c.json({ error: 'Only its owner can sign this account in' }, 403);
     killClaudePty(a.id);
     const state: { state: 'waiting' | 'done' | 'failed'; url?: string; code?: string; needsCode?: boolean; error?: string } = { state: 'waiting' };
     logins.set(a.id, state);
@@ -252,7 +255,7 @@ export function accountRoutes(
     const a = await ctx.accounts.get(c.req.param('id'));
     if (!a || a.kind !== 'claude-token') return c.json({ error: 'Account not found' }, 404);
     const me = await actorId(ctx, c);
-    if (a.memberId && a.memberId !== me && !(await isOwner(me))) return c.json({ error: 'Only its owner can update this account' }, 403);
+    if (a.memberId !== me && !(await isOwner(me))) return c.json({ error: 'Only its owner can update this account' }, 403);
     const body = z.object({ code: z.string().trim().min(6).max(4000) }).safeParse(await c.req.json().catch(() => null));
     if (!body.success) return c.json({ error: 'Paste the authorization code from Claude' }, 400);
     const code = body.data.code;
@@ -299,7 +302,10 @@ export function accountRoutes(
 
   app.get('/ai-accounts/:id/claude-login', async (c) => {
     const a = await ctx.accounts.get(c.req.param('id'));
-    if (a && ctx.accounts.view(a).ready) return c.json({ state: 'done' });
+    if (!a) return c.json({ error: 'Account not found' }, 404);
+    const me = await actorId(ctx, c);
+    if (a.memberId !== me && !(await isOwner(me))) return c.json({ error: 'Only its owner can view this sign-in' }, 403);
+    if (ctx.accounts.view(a).ready) return c.json({ state: 'done' });
     const s = logins.get(c.req.param('id'));
     return c.json(s ?? { state: 'idle' });
   });
@@ -309,7 +315,7 @@ export function accountRoutes(
     const a = await ctx.accounts.get(c.req.param('id'));
     if (!a || a.kind !== 'claude-token') return c.json({ error: 'Account not found' }, 404);
     const me = await actorId(ctx, c);
-    if (a.memberId && a.memberId !== me && !(await isOwner(me))) return c.json({ error: 'Only its owner can update this account' }, 403);
+    if (a.memberId !== me && !(await isOwner(me))) return c.json({ error: 'Only its owner can update this account' }, 403);
     const body = z.object({ secret: z.string().trim().min(10).max(4000) }).safeParse(await c.req.json().catch(() => null));
     if (!body.success) return c.json({ error: 'Paste the token from claude setup-token' }, 400);
     killClaudePty(a.id);

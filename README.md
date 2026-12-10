@@ -92,6 +92,8 @@ Each teammate can add personal accounts, owners can add shared team accounts, an
 - Drag and drop or paste images and files (PNG, SVG, PDF, TXT, MD, CSV, HTML) onto the board or into **Room chat**.
 - Link cards to show relationships, and click any connecting line to delete a link.
 - Open **Room chat** to talk with your team. Reply directly to specific messages, or tag `@ai`, `@claude`, `@codex` or `@gemini` to pull an AI into the conversation. AI-generated visuals render inline as drafts until you click **Save to Files**.
+- Select a card to comment on it or delete it (the Delete key works too).
+- Figma shortcuts work: V move, H or hold Space to pan, scroll to pan, Ctrl/Cmd+scroll to zoom, +/- zoom, Shift+0/1/2 (100%, fit, selection), arrows nudge (Shift for 10), Ctrl/Cmd+C/X/V/D, Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z (undo and redo your own canvas edits), Delete, Esc, N and Shift+N (next, previous card), T (new note), C (comment), Ctrl/Cmd+/ (search).
 - Everyone connected to the same Strata workspace sees each other's cursors and edits live.
 
 When the canvas has your core ideas, click **Finalize design**. A 3-step wizard walks you through:
@@ -199,7 +201,15 @@ Or deploy in one click:
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/vapourdeus/strata)
 
-The server prints a one-time claim link on first start, so only you can create the owner account. See [docs/deploy.md](docs/deploy.md) for updates, backups and other hosts.
+The server prints a one-time claim link on first start, so only you can create the owner account. Add `SMTP_*` to `deploy/.env` to email invites, and `AI_CLIS=true` so each teammate can sign in with ChatGPT or their Claude subscription. See [docs/deploy.md](docs/deploy.md) for AI accounts on a server, email, installing the app, updates, backups, other hosts and troubleshooting.
+
+### Desktop app
+
+Teammates can use the desktop app instead of a browser tab. It asks for your server address, then shows your server's sign-in. Build it with Rust installed:
+
+```bash
+npm run desktop:build    # installers land in desktop/src-tauri/target/release/bundle
+```
 
 ## What's inside
 
@@ -229,7 +239,7 @@ Everything is optional. Copy `.env.example` to `.env` and fill in only what you 
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google Drive by link, on servers. Not needed with Google Drive for desktop. |
 | `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` / `MICROSOFT_TENANT_ID` | SharePoint / OneDrive by link, on servers. Not needed with the OneDrive app. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Sends invite emails. When set, they replace the settings in **Settings → Email (optional)**. |
-| `COMPOSIO_API_KEY` | Optional Composio bridge for other SaaS tools |
+| `COMPOSIO_API_KEY` | Optional Composio bridge for other SaaS tools. You can also add the key in Connectors. |
 | `STRATA_PUBLIC_URL` | The URL people open Strata at. Used for OAuth callbacks and invite/preview links. |
 | `STRATA_SHARE_PORT` | Port for local Wi-Fi sharing, default `8790` |
 | `DATABASE_URL`, `STRATA_DATA_DIR`, `PORT`, `HOST` | Storage and network. Servers set `HOST=0.0.0.0`. |

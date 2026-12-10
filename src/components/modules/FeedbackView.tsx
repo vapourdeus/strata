@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Copy, Check, Plus } from 'lucide-react';
 import { FeedbackItem, FeedbackTheme, ModuleId } from '../../types/strata';
+import { formatExactTime, formatRelativeTime } from '../../lib/time';
 
 interface FeedbackViewProps {
   feedback: FeedbackItem[];
@@ -109,7 +110,7 @@ export const FeedbackView: React.FC<FeedbackViewProps> = ({
                       <div className="flex items-center gap-2 text-[12px]">
                         <span className="font-mono text-muted">{item.id}</span>
                         <span className="text-primary font-medium">{item.reporter}</span>
-                        <span className="text-muted">· {item.createdAt}</span>
+                        <span className="text-muted" title={formatExactTime(item.createdAt)}>· {formatRelativeTime(item.createdAt)}</span>
                       </div>
 
                       <div className="flex items-center gap-2">

@@ -290,21 +290,31 @@ export function sanitizePlan(raw: unknown, base: FinalizePlan, locked: PlanTask[
     : base.milestones;
   const milestones = [...new Set(ms.length ? ms : base.milestones)];
   const lockedIds = new Set(locked.map((l) => l.existingId));
+  const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
+  const lockedTitles = new Set(locked.map((l) => norm(l.title)));
+  const editableByTitle = new Map(base.tasks.filter((p) => p.existingId).map((p) => [norm(p.title), p.existingId!]));
   const seen = new Set<string>();
+  const seenTitles = new Set<string>();
   const tasks: PlanTask[] = [];
   for (const t of Array.isArray(r.tasks) ? (r.tasks as Record<string, unknown>[]) : []) {
     if (!t || !t.title) continue;
+    const title = tidyCopy(String(t.title)).slice(0, 90);
+    const titleKey = norm(title);
     const existingId = typeof t.existingId === 'string' ? t.existingId : typeof t.id === 'string' ? t.id : undefined;
     if (existingId && lockedIds.has(existingId)) continue;
-    const validExisting = existingId && base.tasks.some((p) => p.existingId === existingId) ? existingId : undefined;
+    if (!existingId && lockedTitles.has(titleKey)) continue;
+    let validExisting = existingId && base.tasks.some((p) => p.existingId === existingId) ? existingId : undefined;
+    if (!validExisting && editableByTitle.has(titleKey)) validExisting = editableByTitle.get(titleKey);
     if (validExisting && seen.has(validExisting)) continue;
+    if (seenTitles.has(titleKey)) continue;
     if (validExisting) seen.add(validExisting);
+    seenTitles.add(titleKey);
     const milestone = tidyCopy(String(t.milestone ?? '')).slice(0, 60);
     if (milestone && !milestones.includes(milestone)) milestones.push(milestone);
     tasks.push({
       key: typeof t.key === 'string' && t.key ? t.key : validExisting ?? newKey(),
       ...(validExisting ? { existingId: validExisting } : {}),
-      title: tidyCopy(String(t.title)).slice(0, 90),
+      title,
       description: tidyCopy(String(t.description ?? '')).slice(0, 400),
       checklist: (Array.isArray(t.checklist) ? t.checklist : []).map((c) => tidyCopy(String(c)).slice(0, 120)).filter(Boolean).slice(0, 8),
       milestone: milestone || milestones[milestones.length - 1] || 'Next',
@@ -361,7 +371,7 @@ export async function draftPlan(ctx: AppContext, b: BoardSnapshot, modelId: Agen
       ? 'This is the project\'s first plan. Propose three to five milestones in build order, then the tasks for each.'
       : b.mode === 'add'
         ? `This canvas adds a feature to an existing project. Put its tasks under a new milestone named "${b.board.name}". You may place a task in an existing milestone (${b.project.milestones.join(' | ')}) when it clearly belongs there.`
-        : `This canvas was finalized before and has changed. Keep every existing task intact by preserving its "id" unless the user explicitly asked to change or drop it, and ADD only net-new tasks for newly added cards or details. These tasks are already started or edited and must never be overwritten: ${locked.map((l) => l.title).join('; ') || 'none'}.`;
+        : `This canvas was finalized before and has changed. Keep every existing task intact by preserving its "id" unless the user explicitly asked to change or drop it, and ADD only net-new tasks for newly added cards or details. These tasks are already started or edited and must never be overwritten or duplicated: ${locked.map((l) => `${l.existingId ? `${l.existingId} ` : ''}${l.title}`).join('; ') || 'none'}.`;
   const res = await ctx.runners.run({
     runnerId: modelId,
     system: await projectContext(ctx.store, b.project.id, { maxChars: 10_000 }),
@@ -577,12 +587,21 @@ export async function forge(
     ...(b.isFeature && mainBp && mainBp.id !== bpId ? { parentId: mainBp.id } : {}),
   };
 
+  const normTitle = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
+  const existingByTitle = new Map<string, TaskItem>();
+  for (const t of b.tasks) existingByTitle.set(normTitle(t.title), t);
   const created: TaskItem[] = [];
   const keepIds = new Set<string>();
+  const createdTitles = new Set<string>();
   plan.tasks.forEach((p, idx) => {
     if (p.locked) return;
-    const prev = p.existingId ? byId.get(p.existingId) : undefined;
+    const titleKey = normTitle(p.title);
+    const matchedByTitle = existingByTitle.get(titleKey);
+    const prev = (p.existingId ? byId.get(p.existingId) : undefined) ?? (matchedByTitle && byId.has(matchedByTitle.id) ? matchedByTitle : undefined);
     if (prev && lockReason(prev)) return;
+    // Skip creating a duplicate when a task with the same title already exists elsewhere on the board.
+    if (!prev && matchedByTitle) return;
+    if (!prev && createdTitles.has(titleKey)) return;
     const checklist = p.checklist.map((text, i) => ({ id: `ck-${Date.now().toString(36)}-${idx}-${i}`, text, done: false }));
     if (prev) {
       keepIds.add(prev.id);
@@ -592,6 +611,7 @@ export async function forge(
       changes.push(upsert('tasks', { ...next, generatedHash: taskFingerprint(next) }));
       return;
     }
+    createdTitles.add(titleKey);
     const t: TaskItem = {
       id: nextTask(),
       projectId: pid,
@@ -615,9 +635,11 @@ export async function forge(
   for (const t of own) if (!keepIds.has(t.id) && !lockReason(t)) changes.push(del('tasks', t.id));
 
   const used = new Set(plan.tasks.map((t) => t.milestone));
+  // Tasks made outside this canvas keep their milestone, so it must stay in the list or the board filter loses them.
+  const otherMilestones = b.tasks.filter((t) => !own.includes(t) && t.milestone).map((t) => t.milestone);
   const milestones =
     b.mode === 'setup'
-      ? plan.milestones.filter((m) => used.has(m))
+      ? [...new Set([...plan.milestones.filter((m) => used.has(m)), ...otherMilestones])]
       : [...b.project.milestones, ...plan.milestones.filter((m) => used.has(m) && !b.project.milestones.includes(m))];
   changes.push(
     upsert('projects', {

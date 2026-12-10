@@ -12,6 +12,8 @@ interface CommandPaletteProps {
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
   onStartOnboarding: () => void;
+  onOpenInbox?: () => void;
+  onOpenSettings?: () => void;
   onNavigate: (mod: ModuleId, itemId?: string) => void;
 }
 
@@ -25,11 +27,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   theme,
   onToggleTheme,
   onStartOnboarding,
+  onOpenInbox,
+  onOpenSettings,
   onNavigate,
 }) => {
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   useEffect(() => {
     if (open) {
@@ -42,23 +47,65 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const items = useMemo(() => {
     const all = [
       {
+        id: 'mod-canvas',
+        group: 'Modules',
+        title: 'Open Canvas',
+        onSelect: () => onNavigate('canvas'),
+      },
+      {
+        id: 'mod-agents',
+        group: 'Modules',
+        title: 'Open Agents',
+        onSelect: () => onNavigate('agents'),
+      },
+      {
+        id: 'mod-humans',
+        group: 'Modules',
+        title: 'Open Humans dev chat',
+        onSelect: () => onNavigate('humans'),
+      },
+      {
+        id: 'mod-context',
+        group: 'Modules',
+        title: 'Open Context',
+        onSelect: () => onNavigate('context'),
+      },
+      {
+        id: 'mod-blueprints',
+        group: 'Modules',
+        title: 'Open Blueprints',
+        onSelect: () => onNavigate('blueprints'),
+      },
+      {
+        id: 'mod-tasks',
+        group: 'Modules',
+        title: 'Open Tasks',
+        onSelect: () => onNavigate('tasks'),
+      },
+      {
+        id: 'mod-files',
+        group: 'Modules',
+        title: 'Open Files',
+        onSelect: () => onNavigate('files'),
+      },
+      {
+        id: 'mod-feedback',
+        group: 'Modules',
+        title: 'Open Feedback',
+        onSelect: () => onNavigate('feedback'),
+      },
+      {
         id: 'act-onb',
         group: 'Workspace',
         title: 'Start new project onboarding canvas',
         onSelect: onStartOnboarding,
       },
-      {
-        id: 'act-agents',
-        group: 'Workspace',
-        title: 'Open Agents chat',
-        onSelect: () => onNavigate('agents'),
-      },
-      {
-        id: 'act-humans',
-        group: 'Workspace',
-        title: 'Open Humans dev chat',
-        onSelect: () => onNavigate('humans'),
-      },
+      ...(onOpenInbox
+        ? [{ id: 'act-inbox', group: 'Workspace', title: 'Open Inbox', onSelect: onOpenInbox }]
+        : []),
+      ...(onOpenSettings
+        ? [{ id: 'act-settings', group: 'Workspace', title: 'Open Settings', onSelect: onOpenSettings }]
+        : []),
       ...tasks.map((t) => ({
         id: t.id,
         group: 'Tasks',
@@ -93,14 +140,19 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
     ];
 
-    if (!query.trim()) return all.slice(0, 9);
+    if (!query.trim()) return all.slice(0, 12);
     const q = query.toLowerCase();
     return all.filter((i) => i.title.toLowerCase().includes(q) || i.group.toLowerCase().includes(q));
-  }, [query, tasks, files, contextDocs, blueprints, theme, onNavigate, onToggleTheme, onStartOnboarding]);
+  }, [query, tasks, files, contextDocs, blueprints, theme, onNavigate, onToggleTheme, onStartOnboarding, onOpenInbox, onOpenSettings]);
 
   useEffect(() => {
     setActiveIdx(0);
   }, [query]);
+
+  useEffect(() => {
+    if (!open) return;
+    itemRefs.current[activeIdx]?.scrollIntoView({ block: 'nearest' });
+  }, [activeIdx, open]);
 
   if (!open) return null;
 
@@ -162,6 +214,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               return (
                 <button
                   key={item.id}
+                  ref={(el) => {
+                    itemRefs.current[idx] = el;
+                  }}
                   type="button"
                   role="option"
                   aria-selected={selected}

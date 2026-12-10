@@ -9,8 +9,20 @@ export interface PreviewSnapshot {
   state: 'starting' | 'running' | 'exited' | 'failed' | 'stopped';
   command: string;
   url?: string;
+  localUrl?: string;
+  proxyPath?: string;
   exitCode?: number | null;
   logs: string[];
+}
+
+export function isLocalBrowserHost(hostname = typeof window !== 'undefined' ? window.location.hostname : 'localhost'): boolean {
+  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]';
+}
+
+export function resolvePreviewUrl(snap: PreviewSnapshot | null | undefined): string | undefined {
+  if (!snap) return undefined;
+  if (!isLocalBrowserHost() && snap.proxyPath) return snap.proxyPath;
+  return snap.url || snap.proxyPath;
 }
 
 interface PreviewPanelProps {
@@ -37,9 +49,13 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({
   // Load any already-running preview for this target
   useEffect(() => {
     let active = true;
+    setSnap(null);
+    setError(null);
+    setNeedsCmd(false);
+    setShowLogs(false);
     api<{ preview: PreviewSnapshot | null }>(`/api/previews/${encodeURIComponent(targetId)}`)
       .then((res) => {
-        if (active && res.preview) setSnap(res.preview);
+        if (active) setSnap(res.preview ?? null);
       })
       .catch(() => undefined);
     return () => {
@@ -50,11 +66,15 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({
   // Poll live status & logs while starting or running
   useEffect(() => {
     if (!snap || (snap.state !== 'starting' && snap.state !== 'running')) return;
+    let active = true;
     const t = setInterval(async () => {
       const res = await api<{ preview: PreviewSnapshot | null }>(`/api/previews/${encodeURIComponent(targetId)}`).catch(() => null);
-      if (res?.preview) setSnap(res.preview);
+      if (active && res) setSnap(res.preview ?? null);
     }, 1200);
-    return () => clearInterval(t);
+    return () => {
+      active = false;
+      clearInterval(t);
+    };
   }, [snap?.state, targetId]);
 
   const start = async (command?: string) => {
@@ -94,6 +114,7 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({
   };
 
   const isActive = snap && (snap.state === 'starting' || snap.state === 'running');
+  const openUrl = resolvePreviewUrl(snap);
   const lastLogs = (snap?.logs ?? []).slice(-20);
 
   return (
@@ -111,9 +132,9 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({
           </button>
         ) : (
           <>
-            {snap.url ? (
+            {openUrl ? (
               <a
-                href={snap.url}
+                href={openUrl}
                 target="_blank"
                 rel="noreferrer"
                 className="h-8 px-3 rounded-[7px] btn-primary text-[12px] font-medium inline-flex items-center gap-1.5"

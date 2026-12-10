@@ -71,6 +71,7 @@ export function AccountsPanel({
   defaultName?: string;
 }) {
   const [accounts, setAccounts] = useState<AccountView[]>([]);
+  const [usageByAccount, setUsageByAccount] = useState<Record<string, { runs: number; totalTokens: number }>>({});
   const [me, setMe] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -93,27 +94,44 @@ export function AccountsPanel({
   const [editLabel, setEditLabel] = useState('');
 
   const load = useCallback(async () => {
-    const r = await api<{ accounts: AccountView[]; me: string }>('/api/ai-accounts');
+    const [r, u] = await Promise.all([
+      api<{ accounts: AccountView[]; me: string }>('/api/ai-accounts'),
+      api<{ byAccount?: { key: string; runs: number; totalTokens: number }[] }>('/api/usage').catch(() => null),
+    ]);
     setAccounts(r.accounts);
     setMe(r.me);
+    if (u?.byAccount) {
+      const map: Record<string, { runs: number; totalTokens: number }> = {};
+      for (const b of u.byAccount) map[b.key] = { runs: b.runs, totalTokens: b.totalTokens };
+      setUsageByAccount(map);
+    }
   }, []);
 
   useEffect(() => {
     void load().catch((e) => setError(errText(e)));
   }, [load]);
 
+  // Return to list if the account being managed was removed
+  useEffect(() => {
+    if (view.screen === 'manage' && !accounts.some((a) => a.id === view.accountId)) {
+      setView({ screen: 'list' });
+    }
+  }, [view, accounts]);
+
   // Auto-poll CLI sign-ins (Codex device-auth & Claude setup-token) while waiting on the connect screen
   useEffect(() => {
     if (view.screen !== 'connect' || !view.accountId || login.state !== 'waiting') return;
     if (view.provider !== 'codex' && view.provider !== 'claude') return;
+    let active = true;
     const accountId = view.accountId;
     const endpoint = view.provider === 'claude' ? `/api/ai-accounts/${accountId}/claude-login` : `/api/ai-accounts/${accountId}/codex-login`;
     const t = setInterval(async () => {
       const l = await api<LoginState>(endpoint).catch(() => null);
-      if (!l) return;
+      if (!active || !l) return;
       if (l.state === 'done') {
         setLogin(l);
         await load();
+        if (!active) return;
         window.dispatchEvent(new Event(ACCOUNTS_EVENT));
         setView({ screen: 'list' });
       } else if (l.state === 'failed') {
@@ -122,7 +140,10 @@ export function AccountsPanel({
         setLogin((cur) => ({ ...cur, ...l }));
       }
     }, 2000);
-    return () => clearInterval(t);
+    return () => {
+      active = false;
+      clearInterval(t);
+    };
   }, [view, login.state, load]);
 
   const openConnect = async (provider: Provider, existing?: AccountView) => {
@@ -302,7 +323,7 @@ export function AccountsPanel({
             <div className="w-7 h-7 rounded-[7px] bg-surface border border-strong flex items-center justify-center text-[11px] font-mono font-semibold text-primary">
               {meta.badge}
             </div>
-            <h3 className="text-[15px] font-semibold text-primary">Connect {meta.name}</h3>
+            <h3 className="text-[15px] font-medium text-primary">Connect {meta.name}</h3>
           </div>
           <button
             type="button"
@@ -573,7 +594,6 @@ export function AccountsPanel({
   if (view.screen === 'manage') {
     const acct = accounts.find((a) => a.id === view.accountId);
     if (!acct) {
-      setView({ screen: 'list' });
       return null;
     }
     const ownerName = acct.memberId ? memberNames[acct.memberId] || 'Personal' : 'Team';
@@ -599,7 +619,7 @@ export function AccountsPanel({
               {PROVIDER_META[acct.provider].badge}
             </div>
             <div className="min-w-0">
-              <div className="text-[15px] font-semibold text-primary truncate">{acct.label}</div>
+              <div className="text-[15px] font-medium text-primary truncate">{acct.label}</div>
               <div className="text-[12px] text-secondary mt-0.5">
                 {acct.ready ? 'Connected' : 'Not signed in'}
                 {acct.hint ? ` · ${acct.hint}` : ''}
@@ -743,6 +763,16 @@ export function AccountsPanel({
                           <div className="text-[11.5px] text-muted truncate">
                             {kindLabel} · {scopeLabel}
                             {!a.ready ? ' · Not signed in' : a.limitedUntil ? ` · At limit until ${time(a.limitedUntil)}` : ''}
+                            {usageByAccount[a.id] ? (
+                              <span className="tabular-nums">
+                                {' '}
+                                · {usageByAccount[a.id].runs} {usageByAccount[a.id].runs === 1 ? 'run' : 'runs'} ·{' '}
+                                {usageByAccount[a.id].totalTokens >= 1000
+                                  ? `${(usageByAccount[a.id].totalTokens / 1000).toFixed(1)}k`
+                                  : usageByAccount[a.id].totalTokens}{' '}
+                                tokens
+                              </span>
+                            ) : null}
                           </div>
                         </div>
                       </div>

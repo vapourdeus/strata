@@ -1,4 +1,5 @@
 /* Humans tab: topic-based team dev chats where teammates collaborate, summon AIs, and dispatch decisions. */
+import { trackProjectRun } from '../agents/projectRuns';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import type { AgentModelId, AgentThread, ContextDoc, HumanChannel, HumanMessage, Project, ReasoningEffort, TaskItem } from '../../src/types/strata';
@@ -35,11 +36,21 @@ function channelTranscript(ch: HumanChannel, max = 20): string {
     .join('\n');
 }
 
+async function broadcastChannel(ctx: AppContext, channelId: string, origin?: string) {
+  const latest = await ctx.store.get('channels', channelId);
+  if (!latest) return [];
+  const changes = [upsert('channels', ctx.store.stripServerOnly('channels', latest))];
+  ctx.hub.broadcast(changes, origin);
+  return changes;
+}
+
 async function patchChannelMessage(ctx: AppContext, channelId: string, messageId: string, patch: Partial<HumanMessage>) {
   const ch = (await ctx.store.get('channels', channelId)) as HumanChannel | undefined;
   if (!ch) return;
-  const messages = ch.messages.map((m) => (m.id === messageId ? { ...m, ...patch } : m));
-  await commit(ctx, [upsert('channels', { ...ch, messages, updatedAt: new Date().toISOString() })]);
+  const existing = ch.messages.find((m) => m.id === messageId);
+  if (!existing) return;
+  await ctx.store.updateChild('channels', channelId, 'messages', messageId, { ...existing, ...patch }, { updatedAt: new Date().toISOString() });
+  await broadcastChannel(ctx, channelId);
 }
 
 export function channelRoutes(ctx: AppContext) {
@@ -130,12 +141,16 @@ export function channelRoutes(ctx: AppContext) {
       appended.push(aiMsg);
     }
 
-    const updatedChannel: HumanChannel = {
+    const now = new Date().toISOString();
+    for (const msg of appended) {
+      await ctx.store.appendChild('channels', ch.id, 'messages', msg, { updatedAt: now });
+    }
+    const updatedChannel: HumanChannel = ((await ctx.store.get('channels', ch.id)) as HumanChannel | undefined) ?? {
       ...ch,
-      updatedAt: new Date().toISOString(),
+      updatedAt: now,
       messages: [...ch.messages, ...appended],
     };
-    const changes = await commit(ctx, [upsert('channels', updatedChannel)], origin);
+    const changes = await broadcastChannel(ctx, ch.id, origin);
 
     // Notify every @mentioned teammate in their Inbox.
     if (mentioned.length) {
@@ -178,7 +193,8 @@ export function channelRoutes(ctx: AppContext) {
             timestamp: new Date().toISOString(),
             text: reply.text,
           };
-          await commit(ctx, [upsert('channels', { ...latest, updatedAt: new Date().toISOString(), messages: [...latest.messages, delegateMsg] })]);
+          await ctx.store.appendChild('channels', ch.id, 'messages', delegateMsg, { updatedAt: new Date().toISOString() });
+          await broadcastChannel(ctx, ch.id);
           await notify(ctx, [
             inboxItem({
               projectId: ch.projectId,
@@ -206,6 +222,7 @@ export function channelRoutes(ctx: AppContext) {
       const reasoning = body.data.reasoning as ReasoningEffort | undefined;
       const controller = new AbortController();
       activeChannelRuns.set(msgId, controller);
+      const untrack = trackProjectRun(updatedChannel.projectId, controller);
       background(ctx, 'Humans AI opinion', async () => {
         const transcript = channelTranscript(updatedChannel);
         let text = '';
@@ -266,6 +283,7 @@ export function channelRoutes(ctx: AppContext) {
           });
         } finally {
           activeChannelRuns.delete(msgId);
+          untrack();
         }
       });
     }
@@ -281,11 +299,15 @@ export function channelRoutes(ctx: AppContext) {
     activeChannelRuns.delete(body.data.messageId);
     const ch = (await ctx.store.get('channels', body.data.channelId)) as HumanChannel | undefined;
     if (!ch) return c.json({ ok: true, changes: [] });
-    const next: HumanChannel = {
-      ...ch,
-      messages: ch.messages.map((m) => (m.id === body.data.messageId ? { ...m, text: m.text ? `${m.text}\n\n[Stopped]` : 'Stopped.', streaming: false } : m)),
-    };
-    const changes = await commit(ctx, [upsert('channels', next)], c.req.header('x-strata-client'));
+    const target = ch.messages.find((m) => m.id === body.data.messageId);
+    if (target) {
+      await ctx.store.updateChild('channels', ch.id, 'messages', target.id, {
+        ...target,
+        text: target.text ? `${target.text}\n\n[Stopped]` : 'Stopped.',
+        streaming: false,
+      });
+    }
+    const changes = await broadcastChannel(ctx, ch.id, c.req.header('x-strata-client'));
     return c.json({ ok: true, changes });
   });
 
@@ -351,11 +373,11 @@ export function channelRoutes(ctx: AppContext) {
         text: `Proposed a tracked Context update on "${doc.title}": ${body.data.instruction}`,
         linkedContextId: doc.id,
       };
-      const changes = await commit(
-        ctx,
-        [upsert('contextDocs', doc), upsert('channels', { ...ch, updatedAt: new Date().toISOString(), messages: [...ch.messages, noteMsg] })],
-        origin
-      );
+      await ctx.store.appendChild('channels', ch.id, 'messages', noteMsg, { updatedAt: new Date().toISOString() });
+      const changes = [
+        ...(await commit(ctx, [upsert('contextDocs', doc)], origin)),
+        ...(await broadcastChannel(ctx, ch.id, origin)),
+      ];
       return c.json({ changes, contextId: doc.id });
     }
 
@@ -423,11 +445,11 @@ export function channelRoutes(ctx: AppContext) {
         text: `Dispatched ${taskId} ("${title}") on branch ${wt.branch} based on this discussion.`,
         linkedTaskId: taskId,
       };
-      changes = await commit(
-        ctx,
-        [upsert('tasks', task), upsert('threads', thread), upsert('channels', { ...ch, updatedAt: new Date().toISOString(), messages: [...ch.messages, channelNote] })],
-        origin
-      );
+      await ctx.store.appendChild('channels', ch.id, 'messages', channelNote, { updatedAt: new Date().toISOString() });
+      changes = [
+        ...(await commit(ctx, [upsert('tasks', task), upsert('threads', thread)], origin)),
+        ...(await broadcastChannel(ctx, ch.id, origin)),
+      ];
     } finally {
       release();
     }

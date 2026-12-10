@@ -114,7 +114,7 @@ export const ImportProjectModal: React.FC<ImportProjectModalProps> = ({
             <div className="text-[12px] text-muted">
               Step {step === 'repo' ? '1' : '2'} of 2
             </div>
-            <h2 className="text-[18px] font-semibold text-primary mt-0.5">Import existing project</h2>
+            <h2 className="text-[18px] font-medium text-primary mt-0.5">Import existing project</h2>
           </div>
           <button type="button" aria-label="Close import modal" onClick={onClose} className="text-muted hover:text-primary cursor-pointer">
             <X className="w-4 h-4" strokeWidth={1.5} />

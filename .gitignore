@@ -11,6 +11,8 @@ launch-video/node_modules/
 .DS_Store
 Thumbs.db
 *.tsbuildinfo
+test-results/
+playwright-report/
 
 # Launch film: tool installs, caches and large intermediates
 launch-video/saas-motion-kit/

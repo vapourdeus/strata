@@ -4,6 +4,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import type { AgentThread, Project, TaskItem } from '../../src/types/strata';
 import { commit, type AppContext } from '../context';
+import { requireOwner } from '../access/routes';
 import { upsert } from '../db/store';
 import { detectStartCommand } from '../preview/manager';
 
@@ -54,9 +55,10 @@ export function previewRoutes(ctx: AppContext) {
       return c.json({ error: 'No repository directory found for this preview yet.' }, 404);
     }
 
-    // If the user explicitly supplied a command, save it on project.previewCommand for next time.
+    // If the user explicitly supplied a command, only the workspace owner may set and run custom shell commands.
     let command: string | null = body.data.command || null;
     if (command) {
+      if (!requireOwner(c)) return c.json({ error: 'Only the workspace owner can set a custom preview command' }, 403);
       await commit(ctx, [upsert('projects', { ...project, previewCommand: command })], c.req.header('x-strata-client'));
     } else {
       command = detectStartCommand(cwd, project.previewCommand);

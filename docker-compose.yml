@@ -2,7 +2,10 @@
 # use deploy/docker-compose.yml instead (see docs/deploy.md).
 services:
   strata:
-    build: .
+    build:
+      context: .
+      args:
+        AI_CLIS: ${AI_CLIS:-false}
     image: strata:latest
     ports:
       - "8787:8787"
