@@ -171,8 +171,14 @@ export const ProviderRow: React.FC<{
             title="Disconnect"
             className="h-8 px-3.5 rounded-[8px] text-[12px] font-medium shrink-0 flex items-center gap-1.5 cursor-pointer bg-subtle text-primary border border-hairline hover:border-strong disabled:opacity-40"
           >
-            <Check className="w-3.5 h-3.5 text-emerald-400" strokeWidth={2} />
-            <span>Connected</span>
+            {status?.signInExpired ? (
+              <span>Sign-in expired</span>
+            ) : (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-400" strokeWidth={2} />
+                <span>Connected</span>
+              </>
+            )}
           </button>
         ) : (
           <button

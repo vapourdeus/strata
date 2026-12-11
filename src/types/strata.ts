@@ -428,6 +428,8 @@ export interface AgentRunnerStatus extends AgentRunner {
   limitedUntil?: string;
   /** How many accounts this provider can rotate through. */
   accounts?: number;
+  /** Every sign-in this provider would use failed on its last run, for example an expired CLI session. */
+  signInExpired?: boolean;
   backend: 'claude-cli' | 'codex-cli' | 'gemini-cli' | 'anthropic-api' | 'openai-api' | 'gemini-api' | 'local';
 }
 
@@ -538,6 +540,8 @@ export interface ProviderStatus {
   cliDetected: boolean;
   oauthConfigured: boolean;
   detail: string;
+  /** The detected CLI session failed its last run with a sign-in error. */
+  signInExpired?: boolean;
   /** Google Drive for desktop or OneDrive folder found on this computer (no OAuth app needed). */
   syncFolder?: string;
 }

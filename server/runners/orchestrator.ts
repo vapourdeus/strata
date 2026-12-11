@@ -10,7 +10,7 @@ import {
   type ResolvedAttachment,
 } from '../files/attachments';
 import { streamLines, tidyCopy } from '../util';
-import { actingMember, limitEnds, providerOf, QUOTA_RE, type AccountPool, type AiAccount } from './accounts';
+import { actingMember, limitEnds, providerOf, QUOTA_RE, SIGN_IN_RE, signInHint, type AccountPool, type AiAccount } from './accounts';
 
 const CHAT_NO_TOOL_XML_RULE =
   'In chat mode you have no Bash, shell, or filesystem tools. Never emit <invoke>, <function_calls>, or raw tool-call XML. Answer directly using the provided context and attachments, and emit fenced ```strata-action JSON blocks when asked to make workspace changes.';
@@ -338,7 +338,20 @@ export class Orchestrator {
         const backend = attempts[0].backend;
         const model = (await this.model(r.id, 'api')) || undefined;
         const reasoning = await this.reasoning(r.id);
-        return { ...r, name: model ? modelLabel(model) : r.name, model, reasoning, backend, available: backend !== 'local', ...(await this.limits(r.id)) };
+        const provider = providerOf(r.id);
+        const live = attempts.filter((a) => a.backend !== 'local');
+        // Every sign-in this runner would try failed on its last run: say so instead of Ready.
+        const signInExpired = !!this.accounts && live.length > 0 && live.every((a) => this.accounts!.signInError(a.accountId, provider));
+        return {
+          ...r,
+          name: model ? modelLabel(model) : r.name,
+          model,
+          reasoning,
+          backend,
+          available: backend !== 'local',
+          ...(signInExpired ? { signInExpired } : {}),
+          ...(await this.limits(r.id)),
+        };
       })
     );
   }
@@ -389,6 +402,7 @@ export class Orchestrator {
         else {
           if (res.final && !text) push(res.final);
           else if (res.final && res.final.length > text.length) text = res.final;
+          if (at.backend !== 'local') this.accounts?.clearSignInFailed(at.accountId, provider);
           return {
             text: tidyCopy(text.trim()),
             backend: at.backend,
@@ -402,14 +416,18 @@ export class Orchestrator {
         error = (e as Error).message;
       }
       lastError = error ?? 'failed';
-      // A usage limit moves on to the next account, as long as nothing has streamed yet.
-      if (QUOTA_RE.test(lastError) && at.backend !== 'local') await this.accounts?.markLimited(at.accountId, provider, limitEnds(lastError));
-      if (text || !QUOTA_RE.test(lastError)) break;
+      // A usage limit or an expired sign-in moves on to the next account, as long as nothing has streamed yet.
+      const limited = QUOTA_RE.test(lastError);
+      const signedOut = !limited && SIGN_IN_RE.test(lastError);
+      if (limited && at.backend !== 'local') await this.accounts?.markLimited(at.accountId, provider, limitEnds(lastError));
+      if (signedOut && at.backend !== 'local') this.accounts?.markSignInFailed(at.accountId, provider, lastError);
+      if (text || !(limited || signedOut)) break;
     }
     if (req.signal?.aborted) return { text: tidyCopy(text.trim()), backend: 'local', error: 'Cancelled' };
     // Never leave the user without an answer: fall back to the local runner.
     const fallback = this.local(req);
-    const note = `${req.model ? modelLabel(req.model) : (RUNNERS[req.runnerId]?.name ?? 'Agent')} could not be reached (${lastError.slice(0, 160)}). Local fallback answer:\n\n`;
+    const hint = !QUOTA_RE.test(lastError) && SIGN_IN_RE.test(lastError) ? ` ${signInHint(provider)}` : '';
+    const note = `${req.model ? modelLabel(req.model) : (RUNNERS[req.runnerId]?.name ?? 'Agent')} could not be reached (${lastError.slice(0, 160)}).${hint} Local fallback answer:\n\n`;
     if (!text) push(note + fallback);
     return { text: tidyCopy(text.trim()), backend: 'local', simulated: true, error: lastError };
   }

@@ -49,6 +49,17 @@ export const providerOf = (runnerId: string): Provider => (runnerId === 'codex' 
 
 export const QUOTA_RE = /usage limit|rate limit|rate_limit|quota|insufficient_quota|credit balance|429|overloaded|resource_exhausted/i;
 
+/** A sign-in that no longer works: an expired CLI session, a revoked token or a bad API key. */
+export const SIGN_IN_RE =
+  /failed to authenticate|(oauth|session|token)[^.\n]{0,40}(expired|revoked)|not logged in|please (run [^.\n]*)?(\/login|log ?in|sign ?in)|invalid[ _-](x-)?api[ _-]?key|incorrect api key|authentication_error|\b401\b|unauthori[sz]ed/i;
+
+/** What to do about an expired sign-in, in the words the person needs. */
+export function signInHint(provider: Provider): string {
+  if (provider === 'claude') return 'Run claude in a terminal and sign in with /login, or add an account in Settings, AI accounts.';
+  if (provider === 'codex') return 'Run codex login in a terminal, or add an account in Settings, AI accounts.';
+  return 'Run gemini in a terminal and sign in again, or add an API key in Settings, AI accounts.';
+}
+
 /** When a limit lifts, read from the provider's message where it says, else in an hour. */
 export function limitEnds(message: string, now = Date.now()): number {
   const retry = message.match(/retry[- ]after[":\s]+(\d+)/i);
@@ -64,6 +75,8 @@ export function limitEnds(message: string, now = Date.now()): number {
 export class AccountPool {
   /** Limits on the machine's default sign-in per provider, which has no stored account. */
   private defaultLimit = new Map<Provider, number>();
+  /** Sign-ins that failed on their last run, by account id or `default:<provider>`. Cleared by the next success. */
+  private signInErrors = new Map<string, string>();
 
   constructor(
     private store: Store,
@@ -142,6 +155,7 @@ export class AccountPool {
   async setSecret(id: string, secret: string): Promise<void> {
     const clean = secret.trim();
     if (!clean) return;
+    this.signInErrors.delete(id);
     await this.write((await this.all()).map((a) => (a.id === id ? { ...a, secret: clean, limitedUntil: undefined } : a)));
   }
 
@@ -160,6 +174,19 @@ export class AccountPool {
     }
     const list = await this.all();
     if (list.some((a) => a.id === accountId && a.limitedUntil)) await this.write(list.map((a) => (a.id === accountId ? { ...a, limitedUntil: undefined } : a)));
+  }
+
+  markSignInFailed(accountId: string | undefined, provider: Provider, message: string) {
+    this.signInErrors.set(accountId ?? `default:${provider}`, message.slice(0, 200));
+  }
+
+  clearSignInFailed(accountId: string | undefined, provider: Provider) {
+    this.signInErrors.delete(accountId ?? `default:${provider}`);
+  }
+
+  /** The last sign-in error for an account, or for this machine's default sign-in when no id is given. */
+  signInError(accountId: string | undefined, provider: Provider): string | undefined {
+    return this.signInErrors.get(accountId ?? `default:${provider}`);
   }
 
   defaultLimitedUntil(provider: Provider, now = Date.now()): number | undefined {
