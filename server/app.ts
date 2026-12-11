@@ -85,6 +85,7 @@ export async function createApp(opts: CreateOptions = {}) {
   let ctx: AppContext;
   const auth = new AuthService(store, config, fetchFn, opts.detectCli, () => syncRoots(ctx));
   const accounts = new AccountPool(store, config.dataDir);
+  auth.signInProblem = (provider) => accounts.signInError(undefined, provider);
   const access = new AccessService(store, config);
   const address = new AddressService(store, config, fetchFn, opts.tailscaleStatus);
   const previews = new PreviewManager({

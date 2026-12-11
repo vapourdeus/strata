@@ -1,5 +1,5 @@
 import { ModelMenu, selectedModelFor } from '../ModelMenu';
-import { modelLabel } from '../../lib/models';
+import { handoffTarget, modelLabel } from '../../lib/models';
 import { MessageAttachments, PendingAttachments, uploadChatFiles } from '../ChatAttachments';
 import { DiffDrawer } from '../DiffDrawer';
 import { PreviewPanel } from '../PreviewPanel';
@@ -19,6 +19,7 @@ import {
 import {
   AgentModelId,
   AgentRunner,
+  AgentRunnerStatus,
   AgentThread,
   Change,
   ChatAttachment,
@@ -31,7 +32,7 @@ import { formatExactTime, formatRelativeTime, useRelativeTimeTick } from '../../
 
 interface AgentChatPaneProps {
   thread: AgentThread;
-  runners: Record<string, AgentRunner>;
+  runners: Record<string, AgentRunner & Partial<AgentRunnerStatus>>;
   currentUser: Member;
   /** Names who an agent question was sent to. */
   members?: Record<string, Member>;
@@ -114,6 +115,8 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
   };
 
   const currentRunner = runners[thread.runnerId] || runners['claude-opus'];
+  // A usage-limit card offers the first other provider that can run now.
+  const handoffTo = handoffTarget(thread.runnerId, runners);
   const currentModelId = selectedModelFor(thread.runnerId);
   const currentModelName = currentModelId ? modelLabel(currentModelId) : currentRunner.name;
 
@@ -310,14 +313,16 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
                         <Check className="w-4 h-4" strokeWidth={1.5} />
                         Continued with {runners[msg.quotaWarning.handedOffTo]?.name}
                       </span>
-                    ) : (
+                    ) : handoffTo ? (
                       <button
-                        onClick={() => (onHandoffThread ?? onChangeThreadRunner)(thread.id, 'codex')}
+                        onClick={() => (onHandoffThread ?? onChangeThreadRunner)(thread.id, handoffTo)}
                         className="h-8 px-3 rounded-[8px] btn-primary text-[12px] font-medium flex items-center gap-1.5 shrink-0 cursor-pointer"
                       >
                         <RefreshCw className="w-3.5 h-3.5" strokeWidth={1.5} />
-                        <span>Continue with Codex</span>
+                        <span>Continue with {runners[handoffTo]?.name ?? 'another model'}</span>
                       </button>
+                    ) : (
+                      <span className="text-[12px] text-muted shrink-0">Connect another provider in Settings, AI accounts to continue</span>
                     )}
                   </div>
                 )}
@@ -430,7 +435,7 @@ interface AgentsViewProps {
   activeThreadId: string;
   onSelectThread: (id: string) => void;
   onCreateThread: () => void;
-  runners: Record<string, AgentRunner>;
+  runners: Record<string, AgentRunner & Partial<AgentRunnerStatus>>;
   currentUser: Member;
   members?: Record<string, Member>;
   onSendMessage: (
