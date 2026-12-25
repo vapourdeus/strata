@@ -229,7 +229,7 @@ Everything is optional. Copy `.env.example` to `.env` and fill in only what you 
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google Drive by link, on servers. Not needed with Google Drive for desktop. |
 | `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` / `MICROSOFT_TENANT_ID` | SharePoint / OneDrive by link, on servers. Not needed with the OneDrive app. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Sends invite emails. When set, they replace the settings in **Settings → Email (optional)**. |
-| `COMPOSIO_API_KEY` | Optional Composio bridge for other SaaS tools |
+| `COMPOSIO_API_KEY` | Optional Composio bridge for other SaaS tools. You can also add the key in Connectors. |
 | `STRATA_PUBLIC_URL` | The URL people open Strata at. Used for OAuth callbacks and invite/preview links. |
 | `STRATA_SHARE_PORT` | Port for local Wi-Fi sharing, default `8790` |
 | `DATABASE_URL`, `STRATA_DATA_DIR`, `PORT`, `HOST` | Storage and network. Servers set `HOST=0.0.0.0`. |
