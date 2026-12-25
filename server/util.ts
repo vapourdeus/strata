@@ -1,5 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 
 export const uid = (prefix: string) => `${prefix}-${Date.now().toString(36)}${randomBytes(3).toString('hex')}`;
 
@@ -30,12 +32,53 @@ export interface ExecResult {
   stderr: string;
 }
 
+const envValue = (env: NodeJS.ProcessEnv, name: string) => env[Object.keys(env).find((k) => k.toUpperCase() === name) ?? name];
+
+/** Find a bare command on PATH the way cmd.exe does, trying each PATHEXT extension in order. */
+export function resolveWindowsCommand(cmd: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (path.extname(cmd) || /[\\/]/.test(cmd)) return undefined;
+  const exts = (envValue(env, 'PATHEXT') || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
+  const dirs = (envValue(env, 'PATH') || '').split(path.delimiter).filter(Boolean);
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const full = path.join(dir, cmd + ext);
+      if (fs.existsSync(full)) return full;
+    }
+  }
+  return undefined;
+}
+
+// Escaping for cmd.exe, as in cross-spawn (MIT). Shims re-expand %* through a second cmd layer, so arguments are escaped twice.
+const CMD_META = /([()\][%!^"`<>&|;, *?])/g;
+const escapeCmdArg = (arg: string) => {
+  const quoted = `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, '$1$1')}"`;
+  return quoted.replace(CMD_META, '^$1').replace(CMD_META, '^$1');
+};
+
+/**
+ * Windows cannot start .cmd and .bat files without a shell, and CLIs installed with npm (codex, gemini) are .cmd shims.
+ * Route those through cmd.exe with every argument escaped. Native executables and other platforms are unchanged.
+ */
+export function platformCommand(
+  cmd: string,
+  args: string[],
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform
+): { cmd: string; args: string[]; verbatim: boolean } {
+  if (platform !== 'win32') return { cmd, args, verbatim: false };
+  const resolved = resolveWindowsCommand(cmd, env);
+  if (!resolved || !/\.(cmd|bat)$/i.test(resolved)) return { cmd, args, verbatim: false };
+  const line = [resolved.replace(CMD_META, '^$1'), ...args.map(escapeCmdArg)].join(' ');
+  return { cmd: envValue(env, 'COMSPEC') || 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], verbatim: true };
+}
+
 export function run(cmd: string, args: string[], opts: { cwd?: string; timeoutMs?: number; input?: string; env?: NodeJS.ProcessEnv } = {}): Promise<ExecResult> {
+  const launch = platformCommand(cmd, args, opts.env ?? process.env);
   return new Promise((resolve) => {
     const child = execFile(
-      cmd,
-      args,
-      { cwd: opts.cwd, timeout: opts.timeoutMs ?? 60_000, maxBuffer: 64 * 1024 * 1024, windowsHide: true, env: opts.env },
+      launch.cmd,
+      launch.args,
+      { cwd: opts.cwd, timeout: opts.timeoutMs ?? 60_000, maxBuffer: 64 * 1024 * 1024, windowsHide: true, env: opts.env, windowsVerbatimArguments: launch.verbatim },
       (err, stdout, stderr) => {
         const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? ((err as { code: number }).code) : 1) : 0;
         resolve({ code, stdout: String(stdout), stderr: String(stderr || (err && !stderr ? err.message : '')) });
@@ -55,16 +98,31 @@ export function streamLines(
 ): Promise<{ code: number; stderr: string }> {
   return new Promise((resolve) => {
     let child;
+    let viaShell = false;
     try {
-      child = spawn(cmd, args, { cwd: opts.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], ...(opts.env ? { env: { ...process.env, ...opts.env } } : {}) });
+      const env = opts.env ? { ...process.env, ...opts.env } : undefined;
+      const launch = platformCommand(cmd, args, env ?? process.env);
+      viaShell = launch.verbatim;
+      child = spawn(launch.cmd, launch.args, {
+        cwd: opts.cwd,
+        windowsHide: true,
+        windowsVerbatimArguments: launch.verbatim,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        ...(env ? { env } : {}),
+      });
     } catch (e) {
       resolve({ code: 127, stderr: String(e) });
       return;
     }
+    // Killing cmd.exe leaves the CLI it started running, so end the whole tree.
+    const stop = () => {
+      if (viaShell && child.pid) spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }).on('error', () => child.kill());
+      else child.kill();
+    };
     let buf = '';
     let stderr = '';
-    const timer = setTimeout(() => child.kill(), opts.timeoutMs ?? 15 * 60_000);
-    opts.signal?.addEventListener('abort', () => child.kill());
+    const timer = setTimeout(stop, opts.timeoutMs ?? 15 * 60_000);
+    opts.signal?.addEventListener('abort', stop);
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
       buf += chunk;
