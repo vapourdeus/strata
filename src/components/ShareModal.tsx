@@ -147,7 +147,7 @@ export function ShareModal({ open, session, onClose, onChanged, tab: initialTab 
     <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={onClose}>
       <div onClick={(e) => e.stopPropagation()} data-guide="share-modal" className="w-full max-w-[720px] h-[min(640px,88vh)] rounded-[14px] bg-elevated border border-strong flex max-md:flex-col overflow-hidden">
         <nav className="w-[180px] shrink-0 border-r border-hairline p-3 space-y-0.5 max-md:w-full max-md:border-r-0 max-md:border-b max-md:flex max-md:gap-1 max-md:space-y-0 max-md:overflow-x-auto">
-          <div className="px-2.5 pb-2 text-[14px] font-semibold text-primary max-md:hidden">Settings</div>
+          <div className="px-2.5 pb-2 text-[14px] font-medium text-primary max-md:hidden">Settings</div>
           {tabs.map((t) => (
             <button
               key={t.id}

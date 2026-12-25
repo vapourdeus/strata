@@ -7,7 +7,10 @@
 
 services:
   strata:
-    build: ..
+    build:
+      context: ..
+      args:
+        AI_CLIS: ${AI_CLIS:-false}
     image: strata:latest
     env_file:
       - path: .env
