@@ -14,10 +14,12 @@ export default defineConfig({
     fs: {
       deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', `${dataDir}/**`, '**/*.db', '**/*.db-wal', '**/*.db-shm'],
     },
+    // Keep the browser's Host header: the cross-site guard in server/app.ts compares it with Origin.
+    // Vite's string shorthand would set changeOrigin to true.
     proxy: {
-      '/api': api,
-      '/v2': api,
-      '/floorplans': api,
+      '/api': { target: api, changeOrigin: false },
+      '/v2': { target: api, changeOrigin: false },
+      '/floorplans': { target: api, changeOrigin: false },
       '/ws': { target: api.replace(/^http/, 'ws'), ws: true },
     },
   },
