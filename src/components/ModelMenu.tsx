@@ -156,6 +156,10 @@ export function ModelMenu({
       setAccounts(r.accounts);
       setMe(r.me);
     });
+    // Limits and expired sign-ins change as runs happen, so read them fresh whenever the picker opens.
+    void api<AgentRunnerStatus[]>('/api/runners')
+      .then((list) => window.dispatchEvent(new CustomEvent(RUNNERS_EVENT, { detail: list })))
+      .catch(() => undefined);
     const close = (e: MouseEvent) => {
       const t = e.target as Node;
       if (ref.current?.contains(t) || pop.current?.contains(t)) return;

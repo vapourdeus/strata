@@ -87,12 +87,32 @@ export function modelLabel(id: string): string {
     .join(' ');
 }
 
+type RunnerHealth = { available?: boolean; limitedUntil?: string; signInExpired?: boolean };
+
+/**
+ * Where a thread goes when its provider hits a usage limit: the first other provider that can run
+ * right now, so a Codex thread can hand back to Claude as well as the other way round.
+ */
+export function handoffTarget(
+  from: AgentModelId | undefined,
+  runners: Partial<Record<string, RunnerHealth>>,
+  now = Date.now()
+): AgentModelId | undefined {
+  const fromProvider = from ? providerRunner(from) : undefined;
+  return MODEL_CATALOG.map((p) => p.runnerId).find((id) => {
+    const r = runners[id];
+    if (id === fromProvider || !r || r.available === false || r.signInExpired) return false;
+    return !(r.limitedUntil && new Date(r.limitedUntil).getTime() > now);
+  });
+}
+
 /** What pickers show instead of a usage figure: no CLI or API reports how much is left. */
-export function runnerState(r?: { available?: boolean; backend?: string; limitedUntil?: string; accounts?: number }): string {
+export function runnerState(r?: { available?: boolean; backend?: string; limitedUntil?: string; accounts?: number; signInExpired?: boolean }): string {
   if (!r) return 'Not connected';
   if (r.limitedUntil && new Date(r.limitedUntil).getTime() > Date.now()) {
     return `At its limit until ${new Date(r.limitedUntil).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
   }
   if (r.backend === 'local' || r.available === false) return 'Not connected';
+  if (r.signInExpired) return 'Sign-in expired';
   return (r.accounts ?? 1) > 1 ? `Ready, ${r.accounts} accounts` : 'Ready';
 }

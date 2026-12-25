@@ -8,6 +8,7 @@ import type { ProviderKey, ProviderStatus } from '../../src/types/strata';
 import type { Config } from '../config';
 import { providerCredentials } from '../db/schema';
 import type { Store } from '../db/store';
+import { signInHint } from '../runners/accounts';
 import { run } from '../util';
 
 type FetchFn = typeof fetch;
@@ -88,6 +89,9 @@ export class AuthService {
     private syncRoots: () => { source: string; label: string; path: string }[] = () => []
   ) {}
 
+  /** The last sign-in error seen when running a provider's CLI session. Wired to the account pool. */
+  signInProblem: (provider: 'claude' | 'codex' | 'gemini') => string | undefined = () => undefined;
+
   async cli(cli: string): Promise<{ ok: boolean; version: string }> {
     if (this.config.runnerMode === 'local') return { ok: false, version: '' };
     const hit = this.cliCache.get(cli);
@@ -146,6 +150,7 @@ export class AuthService {
       const signedIn = cli.ok && fs.existsSync(path.join(os.homedir(), meta.credFile));
       const envKey = !!this.config.env[meta.keyEnv];
       const method = (cred?.method as ProviderStatus['method']) ?? (envKey ? 'api-key' : 'none');
+      const expired = signedIn && method !== 'api-key' && !!this.signInProblem(key);
       out.push({
         key,
         name: meta.name,
@@ -153,8 +158,10 @@ export class AuthService {
         method,
         cliDetected: signedIn,
         oauthConfigured: false,
-        detail:
-          method === 'cli'
+        ...(expired ? { signInExpired: true } : {}),
+        detail: expired
+          ? `Your ${meta.cli} CLI sign-in has expired. ${signInHint(key)}`
+          : method === 'cli'
             ? `Using your signed-in ${meta.cli} CLI session${cli.version ? ` (${cli.version})` : ''}`
             : method === 'api-key'
               ? `Using an API key${envKey && !cred ? ` from ${meta.keyEnv}` : ''}`
