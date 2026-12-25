@@ -63,16 +63,21 @@ export async function reserveTaskIds(
 export async function claimTaskIdForPut(
   ctx: AppContext,
   id: string,
-  createOnly: boolean
+  createOnly: boolean,
+  projectId?: unknown
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const st = getState(ctx);
   const run = st.queue.then(async () => {
     if (st.inFlight.has(id)) {
       return { ok: false as const, error: `Task ID ${id} is currently being allocated by another request.` };
     }
-    const existing = await ctx.store.get('tasks', id);
+    const existing = (await ctx.store.get('tasks', id)) as { projectId?: string } | undefined;
     if (createOnly && existing) {
       return { ok: false as const, error: `Task ID ${id} already exists.` };
+    }
+    // A task never moves between projects, so a mismatch means two clients picked the same new ID.
+    if (existing && projectId !== undefined && existing.projectId !== projectId) {
+      return { ok: false as const, error: `Task ID ${id} already belongs to another project.` };
     }
     const num = parseTaskNum(id);
     if (num > st.maxReserved) st.maxReserved = num;

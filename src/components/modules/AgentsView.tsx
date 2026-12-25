@@ -2,7 +2,7 @@ import { ModelMenu, selectedModelFor } from '../ModelMenu';
 import { modelLabel } from '../../lib/models';
 import { MessageAttachments, PendingAttachments, uploadChatFiles } from '../ChatAttachments';
 import { DiffDrawer } from '../DiffDrawer';
-import { PreviewPanel } from '../PreviewPanel';
+import { SurfacePanel } from '../SurfacePanel';
 import { post } from '../../lib/api';
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -15,6 +15,7 @@ import {
   RefreshCw,
   Square,
   Paperclip,
+  PanelRight,
 } from 'lucide-react';
 import {
   AgentModelId,
@@ -68,7 +69,7 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
   const [input, setInput] = useState('');
   const [dispatchMode, setDispatchMode] = useState(false);
   const [diffOpen, setDiffOpen] = useState(false);
-  const [previewOpen, setPreviewOpen] = useState(false);
+  const [surfacesOpen, setSurfacesOpen] = useState(false);
   const [stoppingIds, setStoppingIds] = useState<Record<string, boolean>>({});
   const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -144,6 +145,7 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
   };
 
   return (
+    <>
     <div
       className={`flex-1 flex flex-col min-w-0 h-full overflow-hidden bg-canvas relative ${
         dragOver ? 'ring-2 ring-inset ring-[var(--accent)]' : ''
@@ -181,24 +183,29 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          {thread.linkedTaskId && thread.branch && (
-            <>
-              <button
-                type="button"
-                onClick={() => setDiffOpen(true)}
-                className="h-7 px-2.5 rounded-[6px] bg-surface border border-hairline hover:border-strong flex items-center gap-1 text-[12px] text-secondary hover:text-primary cursor-pointer"
-              >
-                <FileCode className="w-3.5 h-3.5" strokeWidth={1.5} />
-                <span>View changes</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setPreviewOpen((v) => !v)}
-                className="h-7 px-2.5 rounded-[6px] bg-surface border border-hairline hover:border-strong text-[12px] text-secondary hover:text-primary cursor-pointer"
-              >
-                Preview
-              </button>
-            </>
+          {thread.linkedTaskId && thread.branch && compact && (
+            <button
+              type="button"
+              onClick={() => setDiffOpen(true)}
+              className="h-7 px-2.5 rounded-[6px] bg-surface border border-hairline hover:border-strong flex items-center gap-1 text-[12px] text-secondary hover:text-primary cursor-pointer"
+            >
+              <FileCode className="w-3.5 h-3.5" strokeWidth={1.5} />
+              <span>View changes</span>
+            </button>
+          )}
+          {!compact && (
+            <button
+              type="button"
+              onClick={() => setSurfacesOpen((v) => !v)}
+              aria-pressed={surfacesOpen}
+              aria-label="Toggle surfaces panel"
+              title="Browser, terminal, files, diff and pull request"
+              className={`h-7 w-7 rounded-[6px] border flex items-center justify-center cursor-pointer ${
+                surfacesOpen ? 'bg-selected border-strong text-primary' : 'bg-surface border-hairline hover:border-strong text-secondary hover:text-primary'
+              }`}
+            >
+              <PanelRight className="w-3.5 h-3.5" strokeWidth={1.5} />
+            </button>
           )}
           {thread.linkedTaskId && (
             <button
@@ -212,12 +219,6 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
         </div>
       </div>
 
-      {previewOpen && thread.linkedTaskId && (
-        <div className="px-5 py-3 border-b border-hairline bg-surface/60">
-          <PreviewPanel projectId={thread.projectId} taskId={thread.linkedTaskId} label="Start preview" />
-        </div>
-      )}
-
       {diffOpen && thread.linkedTaskId && (
         <DiffDrawer taskId={thread.linkedTaskId} taskTitle={thread.title} onClose={() => setDiffOpen(false)} />
       )}
@@ -225,6 +226,14 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
       {/* Messages stream */}
       <div className="flex-1 overflow-y-auto px-5 py-6">
         <div className={`${compact ? 'max-w-full' : 'max-w-[700px]'} mx-auto space-y-6`}>
+          {thread.messages.length === 0 && (
+            <div className="pt-16 text-center space-y-1.5">
+              <p className="text-[14px] text-primary">No messages yet</p>
+              <p className="text-[12.5px] text-secondary leading-relaxed">
+                Ask {currentRunner.name} anything about this project below, or use Dispatch as task to have it build something. Room chat on the Canvas is a separate team chat.
+              </p>
+            </div>
+          )}
           {thread.messages.map((msg) => {
             const isHuman = msg.role === 'human';
             return (
@@ -422,6 +431,8 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
         </form>
       </div>
     </div>
+    {surfacesOpen && !compact && <SurfacePanel key={thread.id} thread={thread} onClose={() => setSurfacesOpen(false)} onNavigate={onNavigate} />}
+    </>
   );
 };
 

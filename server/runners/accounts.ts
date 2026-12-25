@@ -7,6 +7,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Store } from '../db/store';
+import { decryptSecret, encryptSecret } from '../crypto';
 import { uid } from '../util';
 
 export type Provider = 'claude' | 'codex' | 'gemini';
@@ -71,11 +72,13 @@ export class AccountPool {
   ) {}
 
   async all(): Promise<AiAccount[]> {
-    return (await this.store.getSetting<AiAccount[]>(KEY)) ?? [];
+    const rows = (await this.store.getSetting<AiAccount[]>(KEY)) ?? [];
+    return rows.map((a) => (a.secret ? { ...a, secret: decryptSecret(a.secret, this.dataDir) } : a));
   }
 
   private async write(list: AiAccount[]) {
-    await this.store.setSetting(KEY, list);
+    const encrypted = list.map((a) => (a.secret ? { ...a, secret: encryptSecret(a.secret, this.dataDir) } : a));
+    await this.store.setSetting(KEY, encrypted);
   }
 
   view(a: AiAccount, now = Date.now()): AiAccountView {

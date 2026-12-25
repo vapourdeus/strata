@@ -15,6 +15,8 @@ interface TopBarProps {
   onRenameProject?: (name: string) => void;
   /** Opens the sidebar on narrow screens. */
   onOpenNav?: () => void;
+  /** Quiet indicator shown for viewer and guest roles. */
+  readOnly?: boolean;
 }
 
 const TITLES: Record<ModuleId, string> = {
@@ -38,6 +40,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenImportProject,
   onRenameProject,
   onOpenNav,
+  readOnly,
 }) => {
   const saveRename = (el: HTMLInputElement) => {
     const name = el.value.trim().slice(0, 80);
@@ -80,6 +83,11 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
         <span className="text-muted">/</span>
         <span className="font-medium text-primary truncate">{TITLES[activeModule]}</span>
+        {readOnly && (
+          <span className="h-5 px-2 rounded-[5px] bg-subtle border border-hairline text-[11px] text-muted inline-flex items-center shrink-0">
+            View only
+          </span>
+        )}
       </div>
 
       <div className="flex items-center gap-2 shrink-0">

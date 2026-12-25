@@ -498,12 +498,13 @@ export function canvasRoutes(ctx: AppContext) {
 
     const pendingId = aiTag ? uid('cm') : undefined;
     const runner = aiTag ? await ctx.runners.runner(targetModel) : undefined;
-    const nextComments = [
-      ...node.comments,
-      comment,
-      ...(pendingId && runner ? [{ id: pendingId, authorId: 'agent', authorName: `${runner.name} (AI)`, text: 'Thinking...' }] : []),
-    ];
-    const changes = await commit(ctx, [upsert('nodes', { ...node, comments: nextComments })], origin);
+    await ctx.store.appendChild('nodes', node.id, 'comments', comment);
+    if (pendingId && runner) {
+      await ctx.store.appendChild('nodes', node.id, 'comments', { id: pendingId, authorId: 'agent', authorName: `${runner.name} (AI)`, text: 'Thinking...' });
+    }
+    const latestNode = await ctx.store.get('nodes', node.id);
+    const changes: Change[] = latestNode ? [upsert('nodes', ctx.store.stripServerOnly('nodes', latestNode))] : [];
+    if (changes.length) ctx.hub.broadcast(changes, origin);
 
     const mentioned = extractMentions(body.data.text, roster, me);
     if (mentioned.length) {
@@ -537,12 +538,9 @@ export function canvasRoutes(ctx: AppContext) {
           if (!reply) return;
           const latest = (await ctx.store.get('nodes', node.id)) as CanvasNode | undefined;
           if (!latest) return;
-          await commit(ctx, [
-            upsert('nodes', {
-              ...latest,
-              comments: [...latest.comments, { id: uid('cm'), authorId: 'agent', authorName: `${m.name}'s AI`, text: reply.text }],
-            }),
-          ]);
+          await ctx.store.appendChild('nodes', node.id, 'comments', { id: uid('cm'), authorId: 'agent', authorName: `${m.name}'s AI`, text: reply.text });
+          const refreshed = await ctx.store.get('nodes', node.id);
+          if (refreshed) ctx.hub.broadcast([upsert('nodes', ctx.store.stripServerOnly('nodes', refreshed))]);
         });
       }
     }
@@ -596,10 +594,15 @@ IMPORTANT:
         }
         const latest = (await ctx.store.get('nodes', node.id)) as CanvasNode | undefined;
         if (!latest) return;
-        const updated = latest.comments.map((cm) =>
-          cm.id === pendingId ? { ...cm, text: replyText, ...(replyAttachments ? { attachments: replyAttachments } : {}) } : cm
-        );
-        await commit(ctx, [upsert('nodes', { ...latest, comments: updated })]);
+        const existing = latest.comments.find((cm) => cm.id === pendingId);
+        if (!existing) return;
+        await ctx.store.updateChild('nodes', node.id, 'comments', pendingId, {
+          ...existing,
+          text: replyText,
+          ...(replyAttachments ? { attachments: replyAttachments } : {}),
+        });
+        const refreshed = await ctx.store.get('nodes', node.id);
+        if (refreshed) ctx.hub.broadcast([upsert('nodes', ctx.store.stripServerOnly('nodes', refreshed))]);
       });
     }
 
@@ -650,8 +653,11 @@ IMPORTANT:
     if (!node?.fileMeta) return c.json({ error: 'This card has no file to save' }, 400);
     const project = (await ctx.store.get('projects', node.projectId)) as Project;
     const { updatedBy } = (await c.req.json().catch(() => ({}))) as { updatedBy?: string };
-    const src = node.assetUrl ? path.join(assetDir(ctx.config.dataDir, node.projectId), decodeURIComponent(node.assetUrl.split('/').pop() ?? '')) : '';
-    const data = src && fs.existsSync(src) ? fs.readFileSync(src) : Buffer.from(node.fileMeta.excerpt);
+    const rawAsset = node.assetUrl ? path.basename(decodeURIComponent(node.assetUrl.split('/').pop() ?? '')) : '';
+    const dir = path.resolve(assetDir(ctx.config.dataDir, node.projectId));
+    const src = rawAsset ? path.resolve(dir, rawAsset) : '';
+    const safeSrc = src && src.startsWith(dir + path.sep) && fs.existsSync(src) ? src : '';
+    const data = safeSrc ? fs.readFileSync(safeSrc) : Buffer.from(node.fileMeta.excerpt);
     const id = uid('fl');
     const storagePath = writeStoredFile(ctx.config.dataDir, node.projectId, id, node.fileMeta.filename, data);
     const mirrored = project.cloudMirror.provider !== 'none';
@@ -719,10 +725,21 @@ IMPORTANT:
   });
 
   app.get('/assets/:projectId/:file', (c) => {
-    const dir = assetDir(ctx.config.dataDir, c.req.param('projectId'));
+    const projectId = c.req.param('projectId');
+    if (!/^[\w-]+$/.test(projectId)) return c.notFound();
+    const dir = path.resolve(assetDir(ctx.config.dataDir, projectId));
     const name = path.basename(c.req.param('file'));
-    const abs = path.join(dir, name);
-    if (!fs.existsSync(abs)) return c.notFound();
+    const abs = path.resolve(dir, name);
+    if (!abs.startsWith(dir + path.sep) || !fs.existsSync(abs)) return c.notFound();
+    let realAbs: string;
+    let realDir: string;
+    try {
+      realDir = fs.realpathSync(dir);
+      realAbs = fs.realpathSync(abs);
+    } catch {
+      return c.notFound();
+    }
+    if (!realAbs.startsWith(realDir + path.sep)) return c.notFound();
     const headers: Record<string, string> = { 'content-type': mimeFor(abs), 'cache-control': 'no-cache' };
     // Generated HTML and SVG run sandboxed: no scripts, no same-origin access.
     if (/\.(html|svg)$/i.test(name)) headers['content-security-policy'] = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";

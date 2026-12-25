@@ -98,7 +98,7 @@ export function useWorkspace(projectId: string, boardId: string | undefined, onN
   const nameRef = useRef('');
   const [here, setHere] = useState<{ clientId: string; name: string }[]>([]);
   const [typing, setTyping] = useState<Record<string, number>>({});
-  const pending = useRef(new Map<string, { timer: ReturnType<typeof setTimeout>; run: () => void }>());
+  const pending = useRef(new Map<string, { timer: ReturnType<typeof setTimeout>; run: (keepalive?: boolean) => void }>());
   const noticeRef = useRef(onNotice);
   noticeRef.current = onNotice;
 
@@ -111,7 +111,26 @@ export function useWorkspace(projectId: string, boardId: string | undefined, onN
     if (changes?.length) replace(applyChanges(colsRef.current, changes));
   }, [replace]);
 
+  const flushPending = useCallback((keepalive = false) => {
+    const entries = [...pending.current.values()];
+    pending.current.clear();
+    for (const p of entries) {
+      clearTimeout(p.timer);
+      p.run(keepalive);
+    }
+  }, []);
+
+  useEffect(() => {
+    const onUnload = () => flushPending(true);
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onUnload);
+      flushPending(true);
+    };
+  }, [flushPending]);
+
   const load = useCallback(async () => {
+    flushPending(false);
     try {
       const snap = await api<WorkspaceSnapshot>('/api/workspace');
       const next = {} as Record<CollectionName, unknown[]>;
@@ -207,13 +226,23 @@ export function useWorkspace(projectId: string, boardId: string | undefined, onN
     const key = `${name}:${id}`;
     const prior = pending.current.get(key);
     if (prior) clearTimeout(prior.timer);
-    const run = () => {
+    const run = (keepalive = false) => {
       pending.current.delete(key);
       const path = `/api/collections/${name}/${encodeURIComponent(id)}`;
+      if (keepalive && typeof fetch === 'function') {
+        void fetch(path, {
+          method: item ? 'PUT' : 'DELETE',
+          credentials: 'same-origin',
+          keepalive: true,
+          headers: { 'x-strata-client': clientId, ...(item ? { 'content-type': 'application/json' } : {}) },
+          ...(item ? { body: JSON.stringify(item) } : {}),
+        }).catch(() => undefined);
+        return;
+      }
       const req = item ? api(path, { method: 'PUT', json: item }) : api(path, { method: 'DELETE' });
       req.catch((e: Error) => noticeRef.current(`Could not save: ${e.message}`));
     };
-    pending.current.set(key, { timer: setTimeout(run, item ? 250 : 0), run });
+    pending.current.set(key, { timer: setTimeout(() => run(false), item ? 250 : 0), run });
   }, []);
 
   /** setState-compatible setter that also persists whatever items changed. */

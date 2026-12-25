@@ -6,6 +6,7 @@ You are building **Strata**, an open-source workspace for live collaborative sof
 1. `SPEC.md` for architecture, one-click OAuth onboarding, connectors, two-way Drive/SharePoint mirroring, multi-media Canvas and API design.
 2. `TASKS.md` for strict phased execution order (Phase 0 Pre-Flight -> Phase 1 Complete App -> Phase 2 Launch Video).
 3. `LAUNCH_VIDEO.md` (read and execute ONLY after Phase 1 is 100% built, tested and committed).
+4. `CONTEXT.md`, `CHANGELOG.md` and `FEATURES.md` for the current state. Update all three with every change or new feature: context for the big picture, a changelog entry (planned work under Planned), and feature details.
 
 ## Strict UI & Copy Rules
 - Keep the exact minimal graphite visual aesthetic in `src/` intact (dark mode default, light mode toggle).

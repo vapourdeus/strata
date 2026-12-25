@@ -6,6 +6,7 @@ import { del } from '../db/store';
 import { actorId, ownerMemberId } from '../inbox';
 import { planImpact } from '../../src/lib/plan';
 import { background, commit, type AppContext } from '../context';
+import { requireOwner } from '../access/routes';
 import { upsert } from '../db/store';
 import { compilePlan } from '../floorplan/compiler';
 import { ensureProjectRepoSaved, githubForProject } from '../integrations/repoFlow';
@@ -85,14 +86,22 @@ export function projectRoutes(ctx: AppContext) {
         name: z.string().trim().min(1).max(80).optional(),
         leadMemberId: z.string().max(60).optional(),
         previewCommand: z.string().max(300).optional(),
+        maxConcurrentRuns: z.number().int().min(1).max(20).optional(),
       })
       .safeParse(await c.req.json().catch(() => null));
     if (!body.success) return c.json({ error: 'Invalid project update' }, 400);
+    if (body.data.previewCommand !== undefined && !requireOwner(c)) {
+      return c.json({ error: 'Only the workspace owner can change the preview start command' }, 403);
+    }
+    if (body.data.maxConcurrentRuns !== undefined && !requireOwner(c)) {
+      return c.json({ error: 'Only the workspace owner can change the concurrent run limit' }, 403);
+    }
     const next: Project = {
       ...project,
       ...(body.data.name ? { name: body.data.name } : {}),
       ...(body.data.leadMemberId !== undefined ? { leadMemberId: body.data.leadMemberId || undefined } : {}),
       ...(body.data.previewCommand !== undefined ? { previewCommand: body.data.previewCommand.trim() || undefined } : {}),
+      ...(body.data.maxConcurrentRuns !== undefined ? { maxConcurrentRuns: body.data.maxConcurrentRuns } : {}),
     };
     const changes = await commit(ctx, [upsert('projects', next)], c.req.header('x-strata-client'));
     return c.json({ project: next, changes });

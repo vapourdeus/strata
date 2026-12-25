@@ -3,11 +3,13 @@ import { z } from 'zod';
 import type { CollectionName, ReasoningEffort, TaskItem, WorkspaceSnapshot } from '../../src/types/strata';
 import { members, users } from '../db/schema';
 import { COLLECTIONS, del, isCollection, upsert } from '../db/store';
-import { commit, type AppContext } from '../context';
+import { parseCollectionEntity } from '../db/collectionSchemas';
+import { background, commit, type AppContext } from '../context';
+import { hasDependencyCycle, pumpTaskQueue } from '../agents/queue';
 import { claimTaskIdForPut, reserveTaskIds } from '../taskIds';
 import { refreshNativeConnectors } from './connectors';
+import { canAccessProject, type UserView } from '../access/service';
 
-const entitySchema = z.looseObject({ id: z.string().min(1).max(200) });
 const reasoningEnum = z.enum(['low', 'medium', 'high', 'max']);
 
 export function workspaceRoutes(ctx: AppContext) {
@@ -18,6 +20,23 @@ export function workspaceRoutes(ctx: AppContext) {
     const snapshot: Partial<WorkspaceSnapshot> = {};
     for (const name of COLLECTIONS) {
       (snapshot as Record<CollectionName, unknown>)[name] = await ctx.store.all(name);
+    }
+    const who = c.get('who' as never) as { user?: UserView } | undefined;
+    const projectsList = (snapshot.projects ?? []) as WorkspaceSnapshot['projects'];
+    for (const p of projectsList) ctx.hub.setProjectAccess(p.id, p.access);
+    if (who?.user && who.user.role !== 'owner') {
+      const visibleProjects = projectsList.filter((p) => canAccessProject(who.user, p));
+      const allowedIds = new Set(visibleProjects.map((p) => p.id));
+      snapshot.projects = visibleProjects;
+      for (const name of COLLECTIONS) {
+        if (name === 'projects') continue;
+        const list = (snapshot as Record<string, unknown[]>)[name];
+        if (!Array.isArray(list)) continue;
+        (snapshot as Record<string, unknown[]>)[name] = list.filter((item) => {
+          const pid = (item as { projectId?: string }).projectId;
+          return !pid || allowedIds.has(pid);
+        });
+      }
     }
     const allMembers = (await ctx.store.db.select().from(members)) as WorkspaceSnapshot['members'];
     const realUsers = await ctx.store.db.select({ memberId: users.memberId }).from(users);
@@ -99,17 +118,58 @@ export function workspaceRoutes(ctx: AppContext) {
     }
   });
 
+  /** Fields controlled by dedicated server endpoints that generic client upserts must never overwrite. */
+  const CLIENT_IMMUTABLE: Partial<Record<string, string[]>> = {
+    threads: ['worktreePath'],
+    files: ['storagePath'],
+    projects: ['repoPath', 'repoManaged', 'previewCommand', 'maxConcurrentRuns', 'cloudMirror'],
+  };
+
   /** Generic upsert used for simple edits (moving cards, checklists, comments, statuses). */
   app.put('/collections/:collection/:id', async (c) => {
     const name = c.req.param('collection');
     if (!isCollection(name)) return c.json({ error: 'Unknown collection' }, 404);
-    const parsed = entitySchema.safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success || parsed.data.id !== c.req.param('id')) return c.json({ error: 'Invalid entity' }, 400);
-    if (name === 'tasks') {
-      const claim = await claimTaskIdForPut(ctx, parsed.data.id, c.req.header('x-strata-create') === '1');
-      if (!claim.ok) return c.json({ error: claim.error }, 409);
+    const raw = await c.req.json().catch(() => null);
+    const parsed = parseCollectionEntity(name, raw);
+    if (!parsed.ok || parsed.data.id !== c.req.param('id')) {
+      return c.json({ error: parsed.ok ? 'Invalid entity' : parsed.error }, 400);
     }
-    const changes = await commit(ctx, [upsert(name, parsed.data)], c.req.header('x-strata-client'));
+    let prevTaskStatus: string | undefined;
+    let prevAutoRun: boolean | undefined;
+    if (name === 'tasks') {
+      const claim = await claimTaskIdForPut(ctx, parsed.data.id, c.req.header('x-strata-create') === '1', parsed.data.projectId);
+      if (!claim.ok) return c.json({ error: claim.error }, 409);
+      const prevTask = (await ctx.store.get('tasks', parsed.data.id)) as TaskItem | undefined;
+      prevTaskStatus = prevTask?.status;
+      prevAutoRun = prevTask?.autoRun;
+      if (Array.isArray(parsed.data.blockedBy)) {
+        const nextBlockedBy = parsed.data.blockedBy.filter((x): x is string => typeof x === 'string');
+        const allTasks = await ctx.store.all('tasks');
+        if (hasDependencyCycle(allTasks, parsed.data.id, nextBlockedBy)) {
+          return c.json({ error: 'Task dependencies cannot contain a cycle' }, 400);
+        }
+      }
+    }
+    const sanitized: Record<string, unknown> = { ...parsed.data };
+    const protectedKeys = CLIENT_IMMUTABLE[name];
+    if (protectedKeys?.length) {
+      const existing = (await ctx.store.get(name, parsed.data.id)) as Record<string, unknown> | undefined;
+      for (const k of protectedKeys) {
+        if (existing && k in existing) sanitized[k] = existing[k];
+        else delete sanitized[k];
+      }
+    }
+    const changes = await commit(ctx, [upsert(name, sanitized as typeof parsed.data)], c.req.header('x-strata-client'));
+    if (name === 'tasks') {
+      const nextStatus = typeof sanitized.status === 'string' ? sanitized.status : undefined;
+      const nextAutoRun = sanitized.autoRun === true;
+      const projId = typeof sanitized.projectId === 'string' ? sanitized.projectId : undefined;
+      if (projId && ((nextStatus === 'Done' && prevTaskStatus !== 'Done') || (nextAutoRun && nextStatus === 'Ready' && !prevAutoRun))) {
+        background(ctx, 'Pump task queue', async () => {
+          await pumpTaskQueue(ctx, projId).catch(() => undefined);
+        });
+      }
+    }
     return c.json({ changes });
   });
 

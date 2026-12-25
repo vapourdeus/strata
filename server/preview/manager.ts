@@ -17,6 +17,7 @@ export interface PreviewSnapshot {
   command: string;
   url?: string;
   localUrl?: string;
+  proxyPath: string;
   proxyPort?: number;
   exitCode?: number | null;
   logs: string[];
@@ -29,6 +30,144 @@ interface ActivePreview extends PreviewSnapshot {
   proxy?: http.Server;
   targetPort?: number;
   targetHost?: string;
+  keepBasePrefix?: boolean;
+}
+
+export const PREVIEW_COOKIE_NAME = 'strata_preview';
+
+const HOP_BY_HOP = new Set([
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+]);
+
+const RESERVED_PREFIXES = ['/api', '/ws', '/floorplans', '/v2', '/preview', '/claim', '/login', '/invite'];
+
+export function previewProxyPath(targetId: string): string {
+  return `/preview/${encodeURIComponent(targetId)}/`;
+}
+
+export function parsePreviewIdFromPath(pathname: string): { targetId: string; encodedPrefix: string; restPath: string } | null {
+  const m = pathname.match(/^\/preview\/([^/]+)(\/.*)?$/);
+  if (!m) return null;
+  let targetId: string;
+  try {
+    targetId = decodeURIComponent(m[1]);
+  } catch {
+    return null;
+  }
+  return {
+    targetId,
+    encodedPrefix: `/preview/${encodeURIComponent(targetId)}`,
+    restPath: m[2] || '/',
+  };
+}
+
+export function extractPreviewIdFromReferer(referer?: string | null): string | null {
+  if (!referer) return null;
+  try {
+    const parsed = new URL(referer);
+    return parsePreviewIdFromPath(parsed.pathname)?.targetId ?? null;
+  } catch {
+    return parsePreviewIdFromPath(referer)?.targetId ?? null;
+  }
+}
+
+export function extractPreviewIdFromCookie(cookie?: string | null): string | null {
+  if (!cookie) return null;
+  for (const part of cookie.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    const k = part.slice(0, eq).trim();
+    if (k === PREVIEW_COOKIE_NAME) {
+      const val = part.slice(eq + 1).trim();
+      if (!val) return null;
+      try {
+        return decodeURIComponent(val);
+      } catch {
+        return val;
+      }
+    }
+  }
+  return null;
+}
+
+export function isStrataReservedPath(pathname: string): boolean {
+  if (pathname === '/' || pathname === '') return true;
+  return RESERVED_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+}
+
+export function resolvePreviewTargetFromContext(opts: {
+  pathname: string;
+  referer?: string | null;
+  cookie?: string | null;
+}): string | null {
+  if (isStrataReservedPath(opts.pathname)) return null;
+  return extractPreviewIdFromReferer(opts.referer) ?? extractPreviewIdFromCookie(opts.cookie);
+}
+
+export function rewritePreviewLocation(location: string, targetId: string, upstreamOrigin?: string): string {
+  const prefix = `/preview/${encodeURIComponent(targetId)}`;
+  if (!location) return location;
+  if (location === prefix || location.startsWith(`${prefix}/`) || location.startsWith(`${prefix}?`)) {
+    return location;
+  }
+  if (location.startsWith('/') && !location.startsWith('//')) {
+    return `${prefix}${location}`;
+  }
+  if (upstreamOrigin && (location === upstreamOrigin || location.startsWith(`${upstreamOrigin}/`) || location.startsWith(`${upstreamOrigin}?`))) {
+    const rest = location.slice(upstreamOrigin.length) || '/';
+    if (rest === prefix || rest.startsWith(`${prefix}/`) || rest.startsWith(`${prefix}?`)) {
+      return rest;
+    }
+    return `${prefix}${rest.startsWith('/') ? rest : `/${rest}`}`;
+  }
+  return location;
+}
+
+export function stripHopByHopHeaders(headers: Headers, opts?: { forResponse?: boolean }): Headers {
+  const out = new Headers();
+  const connTokens = new Set<string>();
+  const connHeader = headers.get('connection');
+  if (connHeader) {
+    for (const token of connHeader.split(',')) {
+      const t = token.trim().toLowerCase();
+      if (t) connTokens.add(t);
+    }
+  }
+  headers.forEach((value, key) => {
+    const low = key.toLowerCase();
+    if (low === 'set-cookie') return;
+    if (HOP_BY_HOP.has(low) || connTokens.has(low)) return;
+    if (opts?.forResponse && (low === 'content-encoding' || low === 'content-length')) return;
+    out.append(key, value);
+  });
+  if (opts?.forResponse) {
+    const setCookies = typeof headers.getSetCookie === 'function' ? headers.getSetCookie() : [];
+    for (const sc of setCookies) {
+      out.append('set-cookie', sc);
+    }
+  }
+  return out;
+}
+
+export function stripStrataCookies(cookieHeader: string | null | undefined): string | undefined {
+  if (!cookieHeader) return undefined;
+  const kept = cookieHeader
+    .split(';')
+    .map((p) => p.trim())
+    .filter((p) => {
+      if (!p) return false;
+      const eq = p.indexOf('=');
+      const name = (eq === -1 ? p : p.slice(0, eq)).trim();
+      return name !== 'strata_session' && name !== PREVIEW_COOKIE_NAME;
+    });
+  return kept.length ? kept.join('; ') : undefined;
 }
 
 const MAX_PREVIEWS = 3;
@@ -65,21 +204,58 @@ function firstNonLoopbackIpv4(): string | undefined {
   return undefined;
 }
 
-function withFreeVitePort(cwd: string, command: string, freePort: number): string {
-  // If command runs a direct `vite` dev script (not wrapped in concurrently), pass --port so Vite never collides with 5173.
-  if (/\s--port\b/.test(command)) return command;
-  const pkgPath = path.join(cwd, 'package.json');
-  if (!fs.existsSync(pkgPath)) return command;
-  try {
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { scripts?: Record<string, string> };
-    const devScript = pkg.scripts?.dev?.trim() ?? '';
-    if (!/^vite(\s|$)/i.test(devScript) || /\s--port\b/.test(devScript)) return command;
-    if (/^(npm|pnpm)\s+run\s+dev$/i.test(command)) return `${command} -- --port ${freePort}`;
-    if (/^(yarn|bun)\s+(run\s+)?dev$/i.test(command)) return `${command} --port ${freePort}`;
-  } catch {
-    /* ignore */
+export function withViteFlags(
+  cwd: string,
+  command: string,
+  freePort: number,
+  opts?: { basePath?: string }
+): { command: string; keepBasePrefix: boolean } {
+  // Handle chained commands like `npm install && npm run dev` by transforming only the final segment.
+  const chainIdx = command.lastIndexOf('&&');
+  const head = chainIdx >= 0 ? command.slice(0, chainIdx + 2) : '';
+  const tail = (chainIdx >= 0 ? command.slice(chainIdx + 2) : command).trim();
+
+  let isVite = false;
+  let devScript = '';
+  let needsDashDash = false;
+
+  if (/^(?:npx\s+)?vite(\s|$)/i.test(tail)) {
+    isVite = true;
+  } else {
+    const isNpmLike = /^(npm|pnpm)\s+run\s+dev$/i.test(tail);
+    const isYarnLike = /^(yarn|bun)\s+(run\s+)?dev$/i.test(tail);
+    if (isNpmLike || isYarnLike) {
+      const pkgPath = path.join(cwd, 'package.json');
+      if (fs.existsSync(pkgPath)) {
+        try {
+          const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { scripts?: Record<string, string> };
+          devScript = pkg.scripts?.dev?.trim() ?? '';
+          if (/^vite(\s|$)/i.test(devScript)) {
+            isVite = true;
+            needsDashDash = isNpmLike;
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+    }
   }
-  return command;
+
+  if (!isVite) return { command, keepBasePrefix: false };
+
+  const hasPort = /\s--port\b/.test(tail) || /\s--port\b/.test(devScript);
+  const hasBase = /\s--base\b/.test(tail) || /\s--base\b/.test(devScript);
+  const flags: string[] = [];
+  if (!hasPort) flags.push('--port', String(freePort));
+  let keepBasePrefix = false;
+  if (opts?.basePath && !hasBase) {
+    flags.push('--base', opts.basePath);
+    keepBasePrefix = true;
+  }
+  if (!flags.length) return { command, keepBasePrefix };
+  const sep = needsDashDash ? ' -- ' : ' ';
+  const updatedTail = `${tail}${sep}${flags.join(' ')}`;
+  return { command: head ? `${head} ${updatedTail}` : updatedTail, keepBasePrefix };
 }
 
 function pickFreePort(): Promise<number> {
@@ -157,14 +333,11 @@ export function detectStartCommand(cwd: string, savedCommand?: string): string |
 export async function killProcessTree(proc: ChildProcess | undefined): Promise<void> {
   if (!proc?.pid) return;
   const pid = proc.pid;
-  if (proc.exitCode !== null || proc.killed) {
-    // Still attempt tree kill on Windows because cmd.exe wrapper can exit while children stay alive
-    if (process.platform !== 'win32') return;
-  }
   if (process.platform === 'win32') {
     await run('taskkill', ['/PID', String(pid), '/T', '/F'], { timeoutMs: 10_000 }).catch(() => undefined);
     return;
   }
+  // Even if the shell wrapper exited, detached grandchild dev servers can still be alive in process group -pid.
   try {
     process.kill(-pid, 'SIGTERM');
   } catch {
@@ -184,6 +357,7 @@ export async function killProcessTree(proc: ChildProcess | undefined): Promise<v
 
 export class PreviewManager {
   private items = new Map<string, ActivePreview>();
+  private locks = new Map<string, Promise<unknown>>();
   private idleTimer: ReturnType<typeof setInterval>;
 
   constructor(
@@ -191,6 +365,7 @@ export class PreviewManager {
       isTeam: () => Promise<boolean>;
       teamHost: () => Promise<string>;
       bindHost?: string;
+      authorizeCookie?: (cookieHeader?: string) => Promise<boolean>;
     }
   ) {
     this.idleTimer = setInterval(() => {
@@ -213,6 +388,7 @@ export class PreviewManager {
       command: p.command,
       url: p.url,
       localUrl: p.localUrl,
+      proxyPath: previewProxyPath(p.targetId),
       proxyPort: p.proxyPort,
       exitCode: p.exitCode,
       logs: p.logs.slice(-MAX_LOGS),
@@ -228,6 +404,13 @@ export class PreviewManager {
     return this.snapshot(p);
   }
 
+  targetAddress(targetId: string): { host: string; port: number; keepBasePrefix: boolean } | undefined {
+    const p = this.items.get(targetId);
+    if (!p || !p.targetPort || (p.state !== 'running' && p.state !== 'starting')) return undefined;
+    p.lastActivityAt = Date.now();
+    return { host: p.targetHost || '127.0.0.1', port: p.targetPort, keepBasePrefix: !!p.keepBasePrefix };
+  }
+
   list(projectId?: string): PreviewSnapshot[] {
     return [...this.items.values()]
       .filter((p) => !projectId || p.projectId === projectId)
@@ -235,6 +418,23 @@ export class PreviewManager {
   }
 
   async start(args: {
+    targetId: string;
+    projectId: string;
+    taskId?: string;
+    cwd: string;
+    command: string;
+  }): Promise<PreviewSnapshot> {
+    const prev = this.locks.get(args.targetId) ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(() => this.startUnlocked(args));
+    this.locks.set(args.targetId, next);
+    try {
+      return await next;
+    } finally {
+      if (this.locks.get(args.targetId) === next) this.locks.delete(args.targetId);
+    }
+  }
+
+  private async startUnlocked(args: {
     targetId: string;
     projectId: string;
     taskId?: string;
@@ -263,7 +463,13 @@ export class PreviewManager {
         if (await isLoopbackPortOccupied(p)) preOccupied.add(p);
       })
     );
-    const launchCommand = withFreeVitePort(args.cwd, args.command, freePort);
+    const team = await this.opts.isTeam().catch(() => false);
+    const { command: launchCommand, keepBasePrefix } = withViteFlags(
+      args.cwd,
+      args.command,
+      freePort,
+      team ? { basePath: previewProxyPath(args.targetId) } : undefined
+    );
     const now = Date.now();
     const entry: ActivePreview = {
       targetId: args.targetId,
@@ -271,6 +477,8 @@ export class PreviewManager {
       taskId: args.taskId,
       state: 'starting',
       command: launchCommand,
+      proxyPath: previewProxyPath(args.targetId),
+      keepBasePrefix,
       logs: [],
       startedAt: now,
       lastActivityAt: now,
@@ -358,7 +566,15 @@ export class PreviewManager {
       for (const it of this.items.values()) {
         if (it.proxyPort) used.add(it.proxyPort);
       }
-      const proxy = http.createServer((req, res) => {
+      const proxy = http.createServer(async (req, res) => {
+        if (this.opts.authorizeCookie) {
+          const ok = await this.opts.authorizeCookie(req.headers.cookie).catch(() => false);
+          if (!ok) {
+            res.writeHead(401, { 'content-type': 'text/plain' });
+            res.end('Sign in to Strata to view this preview.');
+            return;
+          }
+        }
         entry.lastActivityAt = Date.now();
         const upstreamHost = entry.targetHost || '127.0.0.1';
         const fwdHeaders: http.IncomingHttpHeaders = { ...req.headers, host: `${upstreamHost}:${port}` };
@@ -386,7 +602,15 @@ export class PreviewManager {
       });
 
       // Forward WebSockets (for Vite HMR / game room sockets)
-      proxy.on('upgrade', (req, clientSocket, head) => {
+      proxy.on('upgrade', async (req, clientSocket, head) => {
+        if (this.opts.authorizeCookie) {
+          const ok = await this.opts.authorizeCookie(req.headers.cookie).catch(() => false);
+          if (!ok) {
+            clientSocket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+            clientSocket.destroy();
+            return;
+          }
+        }
         entry.lastActivityAt = Date.now();
         const upstreamHost = entry.targetHost || '127.0.0.1';
         const upstream = net.connect(port, upstreamHost, () => {

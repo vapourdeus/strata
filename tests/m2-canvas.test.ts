@@ -126,6 +126,21 @@ describe('3-step frontier model finalize', () => {
     expect(snap.blueprints.filter((d: { projectId: string }) => d.projectId === 'new-project')).toHaveLength(1);
   });
 
+  it('greenfield finalize keeps the milestone of a task made on the board beforehand', async () => {
+    const t = await makeApp();
+    const made = await t.post('/api/tasks', { projectId: 'new-project', title: 'Early board task', milestone: 'Milestone 1', assigneeId: 'jaime' });
+    expect(made.status).toBe(200);
+    const q = await t.post('/api/projects/new-project/finalize/clarify', { boardId: 'brd-onb-main' });
+    const answers = q.data.questions.map((x: { question: string; options: string[] }) => ({ question: x.question, answer: x.options[0] }));
+    const br = await t.post('/api/projects/new-project/finalize/brief', { boardId: 'brd-onb-main', projectName: 'Early', answers });
+    const pl = await t.post('/api/projects/new-project/finalize/plan', { boardId: 'brd-onb-main', brief: br.data.brief });
+    const fg = await t.post('/api/projects/new-project/finalize/forge', { boardId: 'brd-onb-main', projectName: 'Early', answers, brief: br.data.brief, plan: pl.data.plan });
+    expect(fg.status).toBe(200);
+    await t.settle();
+    const project = (await t.get('/api/workspace')).data.projects.find((p: { id: string }) => p.id === 'new-project');
+    expect(project.milestones).toContain('Milestone 1');
+  });
+
   it('feature expansion appends Feature Context and tasks without overwriting shipped work', async () => {
     const t = await makeApp();
     const before = (await t.get('/api/workspace')).data;
