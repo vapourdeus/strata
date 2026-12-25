@@ -227,6 +227,60 @@ describe('connectors', () => {
     expect((await t.del('/api/connectors/conn-github')).status).toBe(400);
   });
 
+  it('adds a Composio key from Connectors after checking it with Composio', async () => {
+    const fake = (async (url: string, init: RequestInit = {}) => {
+      const key = (init.headers as Record<string, string>)['x-api-key'];
+      if (!String(url).includes('composio.dev')) return new Response('{}');
+      return key === 'cmp_good_key_123' ? Response.json({ items: [{ slug: 'gmail', name: 'Gmail' }] }) : new Response('unauthorized', { status: 401 });
+    }) as unknown as typeof fetch;
+    const t = await makeApp({ fetch: fake });
+    const row = async () => (await t.get('/api/workspace')).data.connectors.find((c: { id: string }) => c.id === 'conn-composio');
+    expect((await row()).status).toBe('available');
+    expect((await t.post('/api/connectors/composio/key', { apiKey: 'cmp_bad_key_000' })).status).toBe(400);
+    expect((await row()).status).toBe('available');
+    expect((await t.post('/api/connectors/composio/key', { apiKey: 'cmp_good_key_123' })).status).toBe(200);
+    expect(await row()).toMatchObject({ status: 'connected', detail: 'Composio bridge active' });
+    expect((await t.get('/api/connectors/composio/toolkits')).data).toMatchObject({ enabled: true, toolkits: [{ slug: 'gmail' }] });
+    expect((await t.del('/api/connectors/composio/key')).status).toBe(200);
+    expect((await row()).status).toBe('available');
+  });
+
+  it('connects apps like Slack through Composio sign-in pages', async () => {
+    const calls: string[] = [];
+    const accounts = [{ id: 'ca_gh', status: 'ACTIVE', toolkit: { slug: 'github' } }];
+    const fake = (async (url: string, init: RequestInit = {}) => {
+      const u = new URL(String(url));
+      calls.push(`${init.method ?? 'GET'} ${u.pathname}${u.search}`);
+      if (u.pathname.endsWith('/toolkits')) return Response.json({ items: [] });
+      if (u.pathname.endsWith('/connected_accounts') && !init.method) return Response.json({ items: accounts });
+      if (u.pathname.endsWith('/auth_configs') && !init.method) return Response.json({ items: [] });
+      if (u.pathname.endsWith('/auth_configs')) return Response.json({ toolkit: { slug: 'slack' }, auth_config: { id: 'ac_slack' } }, { status: 201 });
+      if (u.pathname.endsWith('/connected_accounts/link')) {
+        const body = JSON.parse(String(init.body));
+        accounts.push({ id: 'ca_slack', status: 'INITIATED', toolkit: { slug: 'slack' } });
+        return Response.json({ redirect_url: `https://connect.composio.dev/link/${body.auth_config_id}`, connected_account_id: 'ca_slack', link_token: 't', expires_at: 'x' }, { status: 201 });
+      }
+      if (init.method === 'DELETE') {
+        accounts.splice(accounts.findIndex((x) => u.pathname.endsWith(x.id)), 1);
+        return new Response(null, { status: 204 });
+      }
+      return new Response('not found', { status: 404 });
+    }) as unknown as typeof fetch;
+    const t = await makeApp({ fetch: fake });
+    expect((await t.get('/api/connectors/composio/apps')).data).toEqual({ enabled: false, apps: [] });
+    await t.post('/api/connectors/composio/key', { apiKey: 'cmp_good_key_123' });
+    const status = async (slug: string) => (await t.get('/api/connectors/composio/apps')).data.apps.find((a: { slug: string }) => a.slug === slug).status;
+    expect(await status('github')).toBe('connected');
+    expect(await status('slack')).toBe('available');
+    const link = await t.post('/api/connectors/composio/apps/slack/connect');
+    expect(link.data.url).toBe('https://connect.composio.dev/link/ac_slack');
+    expect(calls).toContain('POST /api/v3.1/auth_configs');
+    expect(await status('slack')).toBe('pending');
+    expect((await t.post('/api/connectors/composio/apps/myspace/connect')).status).toBe(404);
+    expect((await t.del('/api/connectors/composio/apps/github')).status).toBe(200);
+    expect(await status('github')).toBe('available');
+  });
+
   it('reflects real credentials on native connectors', async () => {
     const t = await makeApp();
     let conns = (await t.get('/api/workspace')).data.connectors;

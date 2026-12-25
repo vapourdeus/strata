@@ -642,7 +642,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
           >
             <div className="flex items-start justify-between">
               <div>
-                <h2 className="text-[16px] font-semibold text-primary">Mirror cloud folder</h2>
+                <h2 className="text-[16px] font-medium text-primary">Mirror cloud folder</h2>
                 <p className="text-[12.5px] text-secondary mt-1">
                   Keep Strata Files synced two ways with a cloud folder.
                 </p>

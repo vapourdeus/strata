@@ -302,7 +302,7 @@ export function AccountsPanel({
             <div className="w-7 h-7 rounded-[7px] bg-surface border border-strong flex items-center justify-center text-[11px] font-mono font-semibold text-primary">
               {meta.badge}
             </div>
-            <h3 className="text-[15px] font-semibold text-primary">Connect {meta.name}</h3>
+            <h3 className="text-[15px] font-medium text-primary">Connect {meta.name}</h3>
           </div>
           <button
             type="button"
@@ -599,7 +599,7 @@ export function AccountsPanel({
               {PROVIDER_META[acct.provider].badge}
             </div>
             <div className="min-w-0">
-              <div className="text-[15px] font-semibold text-primary truncate">{acct.label}</div>
+              <div className="text-[15px] font-medium text-primary truncate">{acct.label}</div>
               <div className="text-[12px] text-secondary mt-0.5">
                 {acct.ready ? 'Connected' : 'Not signed in'}
                 {acct.hint ? ` · ${acct.hint}` : ''}

@@ -28,7 +28,7 @@ export function ResetPlanModal({ projectId, projectName, onClose, onReset }: { p
     <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={() => !busy && onClose()}>
       <div onClick={(e) => e.stopPropagation()} className="w-full max-w-[460px] rounded-[14px] bg-elevated border border-strong p-6 space-y-4">
         <div className="flex items-start justify-between">
-          <h2 className="text-[16px] font-semibold text-primary">Reset project plan</h2>
+          <h2 className="text-[16px] font-medium text-primary">Reset project plan</h2>
           <button onClick={onClose} className="text-muted hover:text-primary cursor-pointer" aria-label="Close">
             <X className="w-4 h-4" strokeWidth={1.5} />
           </button>

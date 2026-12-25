@@ -225,6 +225,14 @@ export const AgentChatPane: React.FC<AgentChatPaneProps> = ({
       {/* Messages stream */}
       <div className="flex-1 overflow-y-auto px-5 py-6">
         <div className={`${compact ? 'max-w-full' : 'max-w-[700px]'} mx-auto space-y-6`}>
+          {thread.messages.length === 0 && (
+            <div className="pt-16 text-center space-y-1.5">
+              <p className="text-[14px] text-primary">No messages yet</p>
+              <p className="text-[12.5px] text-secondary leading-relaxed">
+                Ask {currentRunner.name} anything about this project below, or use Dispatch as task to have it build something. Room chat on the Canvas is a separate team chat.
+              </p>
+            </div>
+          )}
           {thread.messages.map((msg) => {
             const isHuman = msg.role === 'human';
             return (
