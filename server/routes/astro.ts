@@ -1,4 +1,5 @@
 /* Astro: persistent workspace assistant that teaches how to use Strata and executes actions across the whole app. */
+import { trackProjectRun } from '../agents/projectRuns';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import type { AgentModelId, ChatAttachment } from '../../src/types/strata';
@@ -74,6 +75,7 @@ export function astroRoutes(ctx: AppContext) {
 
     const controller = new AbortController();
     activeAstroRuns.set(runId, controller);
+    const untrack = trackProjectRun(projectId, controller);
 
     try {
       const ctxPrompt = await projectContext(ctx.store, projectId, { maxChars: 32_000 });
@@ -129,6 +131,7 @@ export function astroRoutes(ctx: AppContext) {
       return c.json({ reply, changes, attachments, actions: actionNotes });
     } finally {
       activeAstroRuns.delete(runId);
+      untrack();
     }
   });
 

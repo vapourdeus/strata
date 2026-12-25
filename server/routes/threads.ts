@@ -1,3 +1,4 @@
+import { trackProjectRun } from '../agents/projectRuns';
 import fs from 'node:fs';
 import { Hono } from 'hono';
 import { z } from 'zod';
@@ -9,6 +10,8 @@ import { reserveTaskIds } from '../taskIds';
 import { upsert } from '../db/store';
 import { extractJson, projectContext } from '../projectContext';
 import { executeStrataActions, extractStrataActions, stripPendingActions } from '../actions';
+import { requireOwner } from '../access/routes';
+import { pumpTaskQueue, unresolvedBlockers } from '../agents/queue';
 import { resolveAttachments, type ResolvedAttachment } from '../files/attachments';
 
 const activeThreadRuns = new Map<string, AbortController>();
@@ -66,12 +69,16 @@ export function extractQuestion(text: string): { text: string; question?: ChatMe
 
 const QUOTA_RE = /usage limit|rate limit|quota|insufficient_quota|credit balance/i;
 
-/** Re-read the thread and patch one message, so concurrent streams never clobber each other. */
+/** Update one message row in place so concurrent streams never clobber sibling messages. */
 async function patchMessage(ctx: AppContext, threadId: string, messageId: string, patch: Partial<ChatMessage>, threadPatch: Partial<AgentThread> = {}) {
   const t = (await ctx.store.get('threads', threadId)) as ThreadRow | undefined;
   if (!t) return;
-  const messages = t.messages.map((m) => (m.id === messageId ? { ...m, ...patch } : m));
-  await commit(ctx, [upsert('threads', { ...t, ...threadPatch, messages, updatedAt: new Date().toISOString() })]);
+  const existing = t.messages.find((m) => m.id === messageId);
+  if (!existing) return;
+  const updatedAt = new Date().toISOString();
+  await ctx.store.updateChild('threads', threadId, 'messages', messageId, { ...existing, ...patch }, { ...threadPatch, updatedAt });
+  const latest = await ctx.store.get('threads', threadId);
+  if (latest) ctx.hub.broadcast([upsert('threads', ctx.store.stripServerOnly('threads', latest))]);
 }
 
 async function appendMessages(ctx: AppContext, threadId: string, msgs: ChatMessage[], threadPatch: Partial<ThreadRow> = {}, origin?: string) {
@@ -98,7 +105,10 @@ export function streamReply(ctx: AppContext, opts: ReplyOpts) {
     try {
       asked = await runReply(ctx, opts);
     } finally {
-      if (runKey) markRunning(runKey, false);
+      if (runKey) {
+        markRunning(runKey, false);
+        await pumpTaskQueue(ctx).catch(() => undefined);
+      }
     }
     if (asked) await maybeAutoAnswer(ctx, opts.threadId, opts.messageId);
   });
@@ -133,12 +143,15 @@ async function runReply(ctx: AppContext, opts: ReplyOpts): Promise<boolean> {
     let pending: Promise<unknown> = Promise.resolve();
     const controller = new AbortController();
     activeThreadRuns.set(opts.messageId, controller);
+    const untrack = trackProjectRun(thread.projectId, controller);
     try {
     const res = await ctx.runners.run({
       runnerId: opts.runner,
       model: opts.model,
       accountId: opts.accountId,
       reasoning: opts.reasoning ?? thread.reasoning,
+      projectId: thread.projectId,
+      taskId: opts.taskId,
       signal: controller.signal,
       system,
       prompt: opts.prompt,
@@ -231,11 +244,16 @@ async function runReply(ctx: AppContext, opts: ReplyOpts): Promise<boolean> {
           summary: bodyRaw || body || '',
           actorId: opts.memberId ?? task.assigneeId,
         });
+      } else if (simulated && !quotaHit && opts.mode === 'task') {
+        // The agent never ran, so the task must not sit "In progress" with nobody working on it.
+        const latest = ((await ctx.store.get('tasks', task.id)) as TaskItem | undefined) ?? task;
+        if (latest.status === 'In progress') await commit(ctx, [upsert('tasks', { ...latest, status: 'Ready' })]);
       }
     }
     return !!question;
     } finally {
       activeThreadRuns.delete(opts.messageId);
+      untrack();
     }
   }
 }
@@ -508,7 +526,7 @@ async function maybeAutoAnswer(ctx: AppContext, threadId: string, messageId: str
 
 function localReply(thread: AgentThread, opts: { prompt: string; mode: 'chat' | 'task'; taskId?: string }): string {
   if (opts.mode === 'task') {
-    return `Started ${opts.taskId ?? 'this task'} on branch ${thread.branch ?? 'main'} against your current Context and Blueprints. Local mode is active, so no files were changed. Connect Claude or Codex in Setup guide to run the agent for real.`;
+    return `Did not start ${opts.taskId ?? 'this task'}: no AI could run it, so no files were changed and the task is back in Ready. Connect Claude or Codex in Setup guide, then spawn the agent again.`;
   }
   return `Checked live Context, Files and Floorplan Blueprints for this project. Ready to explain, edit, or dispatch a task. (Local mode: connect a CLI session or API key for full answers.)`;
 }
@@ -526,6 +544,96 @@ async function prepareWorktree(ctx: AppContext, thread: ThreadRow, task: TaskIte
   const project = (await ctx.store.get('projects', task.projectId)) as Project;
   const wt = await prepareTaskWorktree(ctx, project, task, actor, origin);
   return { ...thread, branch: wt.branch, worktreePath: wt.path };
+}
+
+export interface DispatchTaskOpts {
+  taskId: string;
+  runnerId?: AgentModelId;
+  model?: string;
+  accountId?: string;
+  reasoning?: ReasoningEffort;
+  actorId?: string;
+  origin?: string;
+  force?: boolean;
+}
+
+export type DispatchTaskResult =
+  | { ok: true; threadId: string; changes: Change[]; alreadyDispatched?: boolean }
+  | { ok: false; status: 404 | 409 | 500; error: string; blockers?: string[] };
+
+/** Dispatch a board task to an agent: isolated worktree, linked thread, streaming run. */
+export async function dispatchTask(ctx: AppContext, opts: DispatchTaskOpts): Promise<DispatchTaskResult> {
+  const task = (await ctx.store.get('tasks', opts.taskId)) as TaskItem | undefined;
+  if (!task) return { ok: false, status: 404, error: 'Task not found' };
+  const existing = (await ctx.store.all('threads')).find((t) => t.linkedTaskId === task.id);
+  if (existing) return { ok: true, threadId: existing.id, changes: [], alreadyDispatched: true };
+
+  if (!opts.force && task.blockedBy?.length) {
+    const projectTasks = (await ctx.store.all('tasks')).filter((t) => t.projectId === task.projectId);
+    const blockers = unresolvedBlockers(task, projectTasks);
+    if (blockers.length > 0) {
+      const ids = blockers.map((b) => b.id);
+      return {
+        ok: false,
+        status: 409,
+        error: `Task is blocked by ${ids.join(', ')}`,
+        blockers: ids,
+      };
+    }
+  }
+
+  const runner = opts.runnerId ?? task.runnerId ?? 'codex';
+  const reasoning = opts.reasoning ?? task.reasoning;
+  const origin = opts.origin;
+  const branch = task.branch || branchFor(task.id);
+  let thread: ThreadRow = {
+    id: uid('th'),
+    projectId: task.projectId,
+    title: `${task.title} (${task.id})`,
+    runnerId: runner,
+    ...(reasoning ? { reasoning } : {}),
+    linkedTaskId: task.id,
+    branch,
+    status: 'active',
+    updatedAt: new Date().toISOString(),
+    messages: [],
+  };
+  const me = opts.actorId ?? task.assigneeId;
+  try {
+    thread = await prepareWorktree(ctx, thread, { ...task, branch }, me, origin);
+  } catch (e) {
+    return { ok: false, status: 500, error: `Could not prepare task worktree: ${(e as Error).message}` };
+  }
+  const agent: ChatMessage = {
+    id: uid('m'),
+    role: 'agent',
+    senderName: opts.model ? modelLabel(opts.model) : (await ctx.runners.runner(runner)).name,
+    runnerId: runner,
+    timestamp: new Date().toISOString(),
+    text: `Started working on ${task.id}: "${task.title}". Reading linked Context and Blueprints now.`,
+    streaming: true,
+    linkedTaskId: task.id,
+  };
+  thread.messages = [agent];
+  const changes = await commit(
+    ctx,
+    [upsert('tasks', { ...task, runnerId: runner, ...(reasoning ? { reasoning } : {}), status: 'In progress', branch }), upsert('threads', thread)],
+    origin
+  );
+  const checklist = task.checklist.map((i) => `- [${i.done ? 'x' : ' '}] (${i.id}) ${i.text}`).join('\n');
+  streamReply(ctx, {
+    threadId: thread.id,
+    messageId: agent.id,
+    runner,
+    model: opts.model,
+    accountId: opts.accountId,
+    reasoning,
+    memberId: me,
+    mode: 'task',
+    taskId: task.id,
+    prompt: `Task ${task.id}: ${task.title}\n\n${task.description}\n\nChecklist:\n${checklist || '- none'}\n\nLinked Context: ${task.linkedContextId ?? 'none'}. Linked Blueprint: ${task.linkedBlueprintId ?? 'none'}.`,
+  });
+  return { ok: true, threadId: thread.id, changes };
 }
 
 export function threadRoutes(ctx: AppContext) {
@@ -766,62 +874,26 @@ export function threadRoutes(ctx: AppContext) {
         model: z.string().trim().max(120).optional(),
         accountId: z.string().trim().max(80).optional(),
         reasoning: reasoningOpt,
+        force: z.boolean().optional(),
         author,
       })
       .safeParse(await c.req.json().catch(() => ({})));
     if (!body.success) return c.json({ error: 'Invalid request' }, 400);
-    const task = (await ctx.store.get('tasks', c.req.param('taskId'))) as TaskItem | undefined;
-    if (!task) return c.json({ error: 'Task not found' }, 404);
-    const existing = (await ctx.store.all('threads')).find((t) => t.linkedTaskId === task.id);
-    if (existing) return c.json({ threadId: existing.id, changes: [] });
-    const runner = body.data.runnerId;
-    const reasoning = body.data.reasoning ?? task.reasoning;
-    const origin = c.req.header('x-strata-client');
-    const branch = task.branch || branchFor(task.id);
-    let thread: ThreadRow = {
-      id: uid('th'),
-      projectId: task.projectId,
-      title: `${task.title} (${task.id})`,
-      runnerId: runner,
-      ...(reasoning ? { reasoning } : {}),
-      linkedTaskId: task.id,
-      branch,
-      status: 'active',
-      updatedAt: new Date().toISOString(),
-      messages: [],
-    };
-    const me = await actorId(ctx, c, body.data.author.memberId);
-    try {
-      thread = await prepareWorktree(ctx, thread, { ...task, branch }, me, origin);
-    } catch (e) {
-      return c.json({ error: `Could not prepare task worktree: ${(e as Error).message}` }, 500);
+    if (body.data.force && !requireOwner(c)) {
+      return c.json({ error: 'Only the workspace owner can force-dispatch a blocked task' }, 403);
     }
-    const agent: ChatMessage = {
-      id: uid('m'),
-      role: 'agent',
-      senderName: body.data.model ? modelLabel(body.data.model) : (await ctx.runners.runner(runner)).name,
-      runnerId: runner,
-      timestamp: new Date().toISOString(),
-      text: `Started working on ${task.id}: "${task.title}". Reading linked Context and Blueprints now.`,
-      streaming: true,
-      linkedTaskId: task.id,
-    };
-    thread.messages = [agent];
-    const changes = await commit(ctx, [upsert('tasks', { ...task, runnerId: runner, ...(reasoning ? { reasoning } : {}), status: 'In progress', branch }), upsert('threads', thread)], origin);
-    const checklist = task.checklist.map((i) => `- [${i.done ? 'x' : ' '}] ${i.text}`).join('\n');
-    streamReply(ctx, {
-      threadId: thread.id,
-      messageId: agent.id,
-      runner,
+    const res = await dispatchTask(ctx, {
+      taskId: c.req.param('taskId'),
+      runnerId: body.data.runnerId,
       model: body.data.model,
       accountId: body.data.accountId,
-      reasoning,
-      memberId: me,
-      mode: 'task',
-      taskId: task.id,
-      prompt: `Task ${task.id}: ${task.title}\n\n${task.description}\n\nChecklist:\n${checklist || '- none'}\n\nLinked Context: ${task.linkedContextId ?? 'none'}. Linked Blueprint: ${task.linkedBlueprintId ?? 'none'}.`,
+      reasoning: body.data.reasoning,
+      actorId: await actorId(ctx, c, body.data.author.memberId),
+      origin: c.req.header('x-strata-client'),
+      force: body.data.force,
     });
-    return c.json({ threadId: thread.id, changes });
+    if (!res.ok) return c.json({ error: res.error, ...(res.blockers ? { blockers: res.blockers } : {}) }, res.status);
+    return c.json({ threadId: res.threadId, changes: res.changes });
   });
 
   /** Blueprints Ask bar and Floorplan #ask=host selections land in the project's agent thread. */

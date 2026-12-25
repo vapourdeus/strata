@@ -31,6 +31,7 @@ import { del, upsert } from './db/store';
 import { kindFor, previewFor, writeStoredFile } from './files/storage';
 import { allMembers, ownerMemberId } from './inbox';
 import { mirrorAfterLocalChange } from './integrations/mirror';
+import { recordRunEvent } from './agents/timeline';
 import { isoDate, sizeLabel, slugify, tidyCopy, uid } from './util';
 
 export const STRATA_ACTIONS_GUIDE = `
@@ -73,9 +74,9 @@ Supported actions:
   \`\`\`strata-action
   {"action":"create_task","title":"Task title","description":"Details","milestone":"Optional milestone","status":"Backlog|Ready|In progress","assignee":"Optional teammate name or @handle"}
   \`\`\`
-- Update an existing Task:
+- Update an existing Task (including ticking checklist items by item id or text):
   \`\`\`strata-action
-  {"action":"update_task","taskId":"T-101","title":"Optional","description":"Optional","status":"Backlog|Ready|In progress|In review|Done","milestone":"Optional","assignee":"Optional teammate name or @handle"}
+  {"action":"update_task","taskId":"T-101","title":"Optional","description":"Optional","status":"Backlog|Ready|In progress|In review|Done","milestone":"Optional","assignee":"Optional teammate name or @handle","checkItems":["ck-id-or-text"],"uncheckItems":["optional"]}
   \`\`\`
 - Propose a tracked Context update:
   \`\`\`strata-action
@@ -431,8 +432,10 @@ export async function executeStrataActions(
         let data: Buffer;
         let filename = typeof act.filename === 'string' && act.filename.trim() ? act.filename.trim() : '';
         if (node.assetUrl) {
-          const src = path.join(assetDir(ctx.config.dataDir, node.projectId), decodeURIComponent(node.assetUrl.split('/').pop() ?? ''));
-          if (fs.existsSync(src)) {
+          const dir = path.resolve(assetDir(ctx.config.dataDir, node.projectId));
+          const rawAsset = path.basename(decodeURIComponent(node.assetUrl.split('/').pop() ?? ''));
+          const src = rawAsset ? path.resolve(dir, rawAsset) : '';
+          if (src && src.startsWith(dir + path.sep) && fs.existsSync(src)) {
             data = fs.readFileSync(src);
             if (!filename) filename = node.fileMeta?.filename || path.basename(src);
           } else {
@@ -506,6 +509,21 @@ export async function executeStrataActions(
         const task = allTasks.find((t) => t.id.toLowerCase() === q) ?? allTasks.find((t) => t.title.toLowerCase().includes(q));
         if (!task) continue;
         const statuses: TaskStatus[] = ['Backlog', 'Ready', 'In progress', 'In review', 'Done'];
+        const checkList = Array.isArray(act.checkItems) ? act.checkItems.map((x) => String(x).trim().toLowerCase()).filter(Boolean) : [];
+        const uncheckList = Array.isArray(act.uncheckItems) ? act.uncheckItems.map((x) => String(x).trim().toLowerCase()).filter(Boolean) : [];
+        let nextChecklist = task.checklist;
+        if (checkList.length || uncheckList.length) {
+          const matchesItem = (item: { id: string; text: string }, needles: string[]) => {
+            const id = item.id.toLowerCase();
+            const text = item.text.toLowerCase();
+            return needles.some((n) => n === id || text === n || text.includes(n));
+          };
+          nextChecklist = task.checklist.map((item) => {
+            if (checkList.length && matchesItem(item, checkList)) return { ...item, done: true };
+            if (uncheckList.length && matchesItem(item, uncheckList)) return { ...item, done: false };
+            return item;
+          });
+        }
         const updated: TaskItem = {
           ...task,
           ...(typeof act.title === 'string' && act.title.trim() ? { title: tidyCopy(act.title).slice(0, 120) } : {}),
@@ -513,8 +531,23 @@ export async function executeStrataActions(
           ...(statuses.includes(act.status as TaskStatus) ? { status: act.status as TaskStatus } : {}),
           ...(typeof act.milestone === 'string' && act.milestone.trim() ? { milestone: act.milestone.trim() } : {}),
           ...(typeof act.assignee === 'string' && act.assignee.trim() ? { assigneeId: resolveMember(act.assignee) } : {}),
+          ...(nextChecklist !== task.checklist ? { checklist: nextChecklist } : {}),
         };
         allChanges.push(...(await commit(ctx, [upsert('tasks', updated)], exec.origin)));
+        if (nextChecklist !== task.checklist) {
+          const newlyDone = nextChecklist.filter((it, idx) => it.done && !task.checklist[idx]?.done).map((it) => it.text);
+          const newlyUndone = nextChecklist.filter((it, idx) => !it.done && task.checklist[idx]?.done).map((it) => it.text);
+          const parts: string[] = [];
+          if (newlyDone.length) parts.push(`Checked: ${newlyDone.join(', ')}`);
+          if (newlyUndone.length) parts.push(`Unchecked: ${newlyUndone.join(', ')}`);
+          if (parts.length) {
+            await recordRunEvent(ctx.store, updated.id, {
+              kind: 'checklist',
+              runnerId: exec.modelId,
+              summary: parts.join(' · '),
+            }).catch(() => undefined);
+          }
+        }
         summaries.push(`Updated task ${updated.id} (${updated.status})`);
       } else if (act.action === 'propose_context') {
         const afterText = String(act.afterText ?? act.text ?? '').trim();

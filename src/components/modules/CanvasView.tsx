@@ -32,7 +32,28 @@ import {
   Reply,
   Unlink,
   Pencil,
+  Frame,
+  LayoutTemplate,
+  AlignStartVertical,
+  AlignStartHorizontal,
+  AlignHorizontalSpaceAround,
+  AlignVerticalSpaceAround,
+  Copy,
 } from 'lucide-react';
+import { figmaCommand, fitView, stepZoom, zoomAt, type View } from '../../lib/keybinds';
+import {
+  alignNodes,
+  computeAlignmentGuides,
+  defaultNodeSize,
+  distributeNodes,
+  nodeRect,
+  nodesInMarquee,
+  nodesInsideFrame,
+  normalizeRect,
+  type GuideLine,
+  type Rect,
+} from '../../lib/canvasGeometry';
+import { CANVAS_TEMPLATES, type CanvasTemplate } from '../../data/canvasTemplates';
 import {
   AgentModelId,
   AgentRunner,
@@ -66,7 +87,11 @@ interface CanvasViewProps {
   runners: Record<string, AgentRunner & Partial<AgentRunnerStatus>>;
   currentUser: Member;
   onMoveNode: (nodeId: string, x: number, y: number) => void;
+  onMoveNodes?: (moves: { id: string; x: number; y: number }[], tag?: string) => void;
+  onResizeNode?: (nodeId: string, width: number, height: number) => void;
   onAddNode: (title: string, note: string, kind?: CanvasNodeKind) => void;
+  onAddFrame?: (rect: { x: number; y: number; width: number; height: number; title?: string }) => string;
+  onInsertTemplate?: (nodes: CanvasNode[], edges: CanvasEdge[]) => void;
   onUpdateNode?: (nodeId: string, patch: Partial<Pick<CanvasNode, 'title' | 'note'>>) => void;
   onVoteNode: (nodeId: string) => void;
   onCommentNode: (nodeId: string, text: string, modelId?: AgentModelId) => void;
@@ -99,6 +124,11 @@ interface CanvasViewProps {
   onDeleteNode: (id: string) => void;
   onClearCanvas: () => void;
   onRestoreSampleCanvas: () => void;
+  onDeleteRoomMessage: (messageId: string) => void;
+  onUndo: () => void;
+  onRedo: () => void;
+  /** Add a copy at x, y and return its id. */
+  onCopyNode: (node: CanvasNode, x: number, y: number) => string;
   finalize: FinalizeApi;
   projectTasks: TaskItem[];
   cursors?: { clientId: string; name: string; x: number; y: number }[];
@@ -169,6 +199,7 @@ const AssetFrame: React.FC<{ url: string; title: string }> = ({ url, title }) =>
     <iframe
       title={title}
       src={url}
+      sandbox="allow-scripts"
       loading="lazy"
       className="absolute top-0 left-0 w-[400%] h-[400%] origin-top-left scale-[0.25] pointer-events-none border-0"
     />
@@ -304,7 +335,7 @@ const FileCardPreview: React.FC<{
   <div className="rounded-[8px] bg-canvas border border-hairline p-2.5 space-y-2 select-none">
     <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono">
       <span className="text-primary truncate">{meta.filename}</span>
-      <span className="text-muted uppercase shrink-0">
+      <span className="text-muted shrink-0">
         {meta.format} · {meta.sizeLabel}
       </span>
     </div>
@@ -355,7 +386,11 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
   runners,
   currentUser,
   onMoveNode,
+  onMoveNodes,
+  onResizeNode,
   onAddNode,
+  onAddFrame,
+  onInsertTemplate,
   onUpdateNode,
   onVoteNode,
   onCommentNode,
@@ -369,6 +404,10 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
   highlightTargetId,
   onClearCanvas,
   onRestoreSampleCanvas,
+  onDeleteRoomMessage,
+  onCopyNode,
+  onUndo,
+  onRedo,
   finalize,
   projectTasks,
   solo,
@@ -381,9 +420,12 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
   onCursorMove,
 }) => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [linkingFromId, setLinkingFromId] = useState<string | null>(null);
+  // The pointerdown that finished a link is followed by a click; that click must not start a new link or open anything.
+  const justLinkedRef = useRef(false);
   const [glowId, setGlowId] = useState<string | null>(null);
   const [replyingTo, setReplyingTo] = useState<{ id: string; senderName: string; text: string } | null>(null);
   const now = useRelativeTimeTick();
@@ -401,6 +443,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
   const roomFileRef = useRef<HTMLInputElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const [boardMenuOpen, setBoardMenuOpen] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
   const [newBoardOpen, setNewBoardOpen] = useState(false);
   const [newBoardName, setNewBoardName] = useState('');
   const [clearAsk, setClearAsk] = useState(false);
@@ -591,9 +634,98 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
   const [isPanning, setIsPanning] = useState(false);
+  const [marqueeRect, setMarqueeRect] = useState<Rect | null>(null);
+  const [activeGuides, setActiveGuides] = useState<GuideLine[]>([]);
 
-  const dragRef = useRef<{ id: string; startX: number; startY: number; origX: number; origY: number; moved: boolean } | null>(null);
+  const dragRef = useRef<{
+    id: string;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    shiftKey: boolean;
+    group: { id: string; x: number; y: number }[];
+    moved: boolean;
+  } | null>(null);
   const panRef = useRef<{ startX: number; startY: number; origX: number; origY: number; moved: boolean } | null>(null);
+  const marqueeRef = useRef<{ startWorldX: number; startWorldY: number } | null>(null);
+  const resizeRef = useRef<{
+    id: string;
+    startX: number;
+    startY: number;
+    origW: number;
+    origH: number;
+  } | null>(null);
+
+  const getNodeSize = (node: CanvasNode): { w: number; h: number } => {
+    if (node.kind === 'frame') return defaultNodeSize(node);
+    const el = surfaceRef.current?.querySelector<HTMLElement>(`[data-node-id="${node.id}"]`);
+    if (el && el.offsetWidth > 0 && el.offsetHeight > 0) {
+      return { w: el.offsetWidth, h: el.offsetHeight };
+    }
+    return defaultNodeSize(node);
+  };
+
+  const applyMoves = (moves: { id: string; x: number; y: number }[], tag?: string) => {
+    if (onMoveNodes) {
+      onMoveNodes(moves, tag);
+    } else {
+      for (const m of moves) onMoveNode(m.id, m.x, m.y);
+    }
+  };
+
+  const createFrameAround = (targetNodes: CanvasNode[], title = 'Frame') => {
+    if (!onAddFrame) {
+      onAddNode(title, 'Group related cards inside this frame.', 'frame');
+      return;
+    }
+    if (targetNodes.length > 0) {
+      const rects = targetNodes.map((n) => nodeRect(n, getNodeSize));
+      const padX = 28;
+      const padTop = 52;
+      const padBottom = 28;
+      const minX = Math.min(...rects.map((r) => r.x)) - padX;
+      const minY = Math.min(...rects.map((r) => r.y)) - padTop;
+      const maxX = Math.max(...rects.map((r) => r.x + r.w)) + padX;
+      const maxY = Math.max(...rects.map((r) => r.y + r.h)) + padBottom;
+      const id = onAddFrame({
+        x: Math.round(minX),
+        y: Math.round(minY),
+        width: Math.max(300, Math.round(maxX - minX)),
+        height: Math.max(220, Math.round(maxY - minY)),
+        title,
+      });
+      setSelectedId(id);
+      setSelectedIds([id]);
+      return;
+    }
+    const surface = surfaceRef.current;
+    const cx = surface ? (surface.clientWidth / 2 - pan.x) / zoom - 240 : 120;
+    const cy = surface ? (surface.clientHeight / 2 - pan.y) / zoom - 160 : 120;
+    const id = onAddFrame({ x: Math.round(cx), y: Math.round(cy), width: 480, height: 320, title });
+    setSelectedId(id);
+    setSelectedIds([id]);
+  };
+
+  const insertTemplate = (tpl: CanvasTemplate) => {
+    setTemplatesOpen(false);
+    const surface = surfaceRef.current;
+    const originX = nodes.length === 0 ? 80 : Math.round((surface ? (surface.clientWidth * 0.15 - pan.x) / zoom : 80));
+    const originY = nodes.length === 0 ? 104 : Math.round((surface ? (surface.clientHeight * 0.18 - pan.y) / zoom : 104));
+    const built = tpl.build({
+      projectId: project.id,
+      boardId: activeBoard.id,
+      authorId: currentUser.id,
+      originX,
+      originY,
+    });
+    if (onInsertTemplate) {
+      onInsertTemplate(built.nodes, built.edges);
+    } else {
+      for (const n of built.nodes) onAddNode(n.title, n.note, n.kind);
+    }
+    requestAnimationFrame(() => fit(built.nodes));
+  };
 
   const selectedNode = nodes.find((n) => n.id === selectedId) || null;
   const expandedNode = nodes.find((n) => n.id === expandedId) || null;
@@ -661,6 +793,14 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
   }, [expandedNode?.id, expandedNode?.kind, expandedNode?.assetUrl, expandedNode?.fileMeta?.format, expandedNode?.fileMeta?.excerpt]);
 
   useEffect(() => {
+    setSelectedId(null);
+    setSelectedIds([]);
+    setSelectedEdgeId(null);
+    setExpandedId(null);
+    setLinkingFromId(null);
+  }, [activeBoard.id]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (editingNodeId) cancelEditNode();
@@ -668,11 +808,14 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
       else if (finalizeOpen && !finalizeBusy) setFinalizeOpen(false);
       else if (newBoardOpen) setNewBoardOpen(false);
       else if (addingCard) setAddingCard(false);
-      else if (selectedId) setSelectedId(null);
+      else if (selectedId || selectedIds.length) {
+        setSelectedId(null);
+        setSelectedIds([]);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [editingNodeId, expandedId, finalizeOpen, finalizeBusy, newBoardOpen, addingCard, selectedId]);
+  }, [editingNodeId, expandedId, finalizeOpen, finalizeBusy, newBoardOpen, addingCard, selectedId, selectedIds.length]);
 
   const runFinalize = async (label: string, fn: () => Promise<void>) => {
     setFinalizeBusy(label);
@@ -698,9 +841,160 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
       setBriefChatInput('');
     });
 
+  // Figma-style tools and shortcuts.
+  const [tool, setTool] = useState<'move' | 'hand'>('move');
+  const [spaceHeld, setSpaceHeld] = useState(false);
+  const handMode = tool === 'hand' || spaceHeld;
+  const clipboardRef = useRef<CanvasNode | null>(null);
+  const deleteNode = (node: CanvasNode) => {
+    onDeleteNode(node.id);
+    setSelectedId(null);
+  };
+
+  const applyView = (v: View) => {
+    setPan({ x: v.x, y: v.y });
+    setZoom(v.zoom);
+  };
+  const zoomTo = (next: number) => {
+    const r = surfaceRef.current?.getBoundingClientRect();
+    applyView(zoomAt({ ...pan, zoom }, next, (r?.width ?? 0) / 2, (r?.height ?? 0) / 2));
+  };
+  const fit = (list: CanvasNode[]) => {
+    const surface = surfaceRef.current;
+    if (!surface) return;
+    const rects = list.map((n) => {
+      const el = surface.querySelector<HTMLElement>(`[data-node-id="${n.id}"]`);
+      return { x: n.x, y: n.y, w: el?.offsetWidth ?? 290, h: el?.offsetHeight ?? 200 };
+    });
+    applyView(fitView(rects, surface.clientWidth, surface.clientHeight));
+  };
+
+  useEffect(() => {
+    const typing = (e: KeyboardEvent) =>
+      !!(e.target as HTMLElement).closest('input, textarea, select, [contenteditable]') || !!document.querySelector('dialog[open], .fixed.inset-0');
+    const onKey = (e: KeyboardEvent) => {
+      if (typing(e)) return;
+      if (e.code === 'Space') {
+        if ((e.target as HTMLElement).closest('button')) return;
+        e.preventDefault();
+        setSpaceHeld(true);
+        return;
+      }
+      const cmd = figmaCommand(e);
+      if (!cmd) return;
+      const node = nodes.find((n) => n.id === selectedId);
+      const multi = selectedIds.length > 1 ? nodes.filter((n) => selectedIds.includes(n.id)) : node ? [node] : [];
+      if (typeof cmd === 'object') {
+        if (!multi.length) return;
+        for (const n of multi) onMoveNode(n.id, n.x + cmd.nudge[0], n.y + cmd.nudge[1]);
+      } else if (cmd === 'undo') onUndo();
+      else if (cmd === 'redo') onRedo();
+      else if (cmd === 'move' || cmd === 'hand') setTool(cmd);
+      else if (cmd === 'zoomIn') zoomTo(stepZoom(zoom, 1));
+      else if (cmd === 'zoomOut') zoomTo(stepZoom(zoom, -1));
+      else if (cmd === 'zoom100') zoomTo(1);
+      else if (cmd === 'zoomFit') fit(nodes);
+      else if (cmd === 'zoomSelection') fit(multi.length ? multi : nodes);
+      else if (cmd === 'text') setAddingCard(true);
+      else if (cmd === 'deselect') {
+        setSelectedId(null);
+        setSelectedIds([]);
+        setLinkingFromId(null);
+        setTool('move');
+      } else if (cmd === 'next' || cmd === 'previous') {
+        if (!nodes.length) return;
+        const at = nodes.findIndex((n) => n.id === selectedId);
+        const to = nodes[at < 0 ? 0 : (at + (cmd === 'next' ? 1 : nodes.length - 1)) % nodes.length];
+        setSelectedId(to.id);
+        setSelectedIds([to.id]);
+        fit([to]);
+      } else if (cmd === 'paste') {
+        const copied = clipboardRef.current;
+        if (!copied) return;
+        clipboardRef.current = { ...copied, x: copied.x + 24, y: copied.y + 24 };
+        const id = onCopyNode(copied, copied.x + 24, copied.y + 24);
+        setSelectedId(id);
+        setSelectedIds([id]);
+      } else {
+        // The rest act on the selected card(s); leave the browser alone without one.
+        if (!multi.length || (cmd === 'copy' && window.getSelection()?.toString())) return;
+        if (cmd === 'delete') {
+          if (multi.length > 1) {
+            for (const n of multi) onDeleteNode(n.id);
+            setSelectedId(null);
+            setSelectedIds([]);
+          } else if (node) {
+            deleteNode(node);
+            setSelectedIds([]);
+          }
+        } else if (!node) return;
+        else if (cmd === 'comment') document.querySelector<HTMLElement>('[aria-label="Reply to card"]')?.focus();
+        else if (cmd === 'duplicate') {
+          const id = onCopyNode(node, node.x + 24, node.y + 24);
+          setSelectedId(id);
+          setSelectedIds([id]);
+        } else {
+          clipboardRef.current = node;
+          if (cmd === 'cut') {
+            onDeleteNode(node.id);
+            setSelectedId(null);
+            setSelectedIds([]);
+          }
+        }
+      }
+      e.preventDefault();
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setSpaceHeld(false);
+    };
+    const onBlur = () => setSpaceHeld(false);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  });
+
+  // Wheel pans and Ctrl or Cmd plus wheel (or pinch) zooms at the pointer. Not React's onWheel:
+  // that listener is passive, so the browser would zoom the whole page.
+  useEffect(() => {
+    const surface = surfaceRef.current;
+    if (!surface) return;
+    const onWheel = (e: WheelEvent) => {
+      if ((e.target as HTMLElement).closest('[data-no-canvas-zoom], aside, form, textarea, input, [role="dialog"]')) return;
+      e.preventDefault();
+      if (e.ctrlKey || e.metaKey) {
+        const r = surface.getBoundingClientRect();
+        const factor = Math.exp(-Math.max(-50, Math.min(50, e.deltaY)) / 200);
+        applyView(zoomAt({ ...pan, zoom }, zoom * factor, e.clientX - r.left, e.clientY - r.top));
+      } else {
+        const [dx, dy] = e.shiftKey && !e.deltaX ? [e.deltaY, 0] : [e.deltaX, e.deltaY];
+        setPan((p) => ({ x: p.x - dx, y: p.y - dy }));
+      }
+    };
+    surface.addEventListener('wheel', onWheel, { passive: false });
+    return () => surface.removeEventListener('wheel', onWheel);
+  });
+
   const handleCanvasPointerDown = (e: React.PointerEvent) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 && e.button !== 1) return;
+    if (e.button === 1) e.preventDefault();
     setBoardMenuOpen(false);
+    setTemplatesOpen(false);
+
+    // Shift+drag on empty canvas starts a marquee selection rectangle
+    if (e.shiftKey && e.button === 0 && !handMode && surfaceRef.current) {
+      const rect = surfaceRef.current.getBoundingClientRect();
+      const worldX = (e.clientX - rect.left - pan.x) / zoom;
+      const worldY = (e.clientY - rect.top - pan.y) / zoom;
+      marqueeRef.current = { startWorldX: worldX, startWorldY: worldY };
+      setMarqueeRect({ x: worldX, y: worldY, w: 0, h: 0 });
+      return;
+    }
+
     setIsPanning(true);
     panRef.current = {
       startX: e.clientX,
@@ -711,16 +1005,55 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
     };
   };
 
+  const handleFrameResizeDown = (e: React.PointerEvent, frame: CanvasNode) => {
+    e.stopPropagation();
+    if (handMode || e.button !== 0) return;
+    const size = defaultNodeSize(frame);
+    resizeRef.current = {
+      id: frame.id,
+      startX: e.clientX,
+      startY: e.clientY,
+      origW: size.w,
+      origH: size.h,
+    };
+  };
+
   const handlePointerDown = (e: React.PointerEvent, node: CanvasNode) => {
+    justLinkedRef.current = false;
+    if (handMode || e.button !== 0) return;
+    // While linking, a click anywhere on the target card links it, including its text and buttons.
+    if (linkingFromId) {
+      e.stopPropagation();
+      if (linkingFromId !== node.id) onConnectNodes(linkingFromId, node.id);
+      setLinkingFromId(null);
+      justLinkedRef.current = true;
+      return;
+    }
     if ((e.target as HTMLElement).closest('button, [data-selectable-text]')) return;
     e.stopPropagation();
 
-    if (linkingFromId) {
-      if (linkingFromId !== node.id) {
-        onConnectNodes(linkingFromId, node.id);
+    let activeGroup: { id: string; x: number; y: number }[];
+    if (selectedIds.includes(node.id) && selectedIds.length > 1) {
+      const byId = new Map<string, { id: string; x: number; y: number }>();
+      for (const n of nodes) {
+        if (selectedIds.includes(n.id)) {
+          byId.set(n.id, { id: n.id, x: n.x, y: n.y });
+          if (n.kind === 'frame') {
+            for (const child of nodesInsideFrame(nodes, n, getNodeSize)) {
+              byId.set(child.id, { id: child.id, x: child.x, y: child.y });
+            }
+          }
+        }
       }
-      setLinkingFromId(null);
-      return;
+      activeGroup = Array.from(byId.values());
+    } else if (node.kind === 'frame') {
+      const inside = nodesInsideFrame(nodes, node, getNodeSize);
+      activeGroup = [
+        { id: node.id, x: node.x, y: node.y },
+        ...inside.map((c) => ({ id: c.id, x: c.x, y: c.y })),
+      ];
+    } else {
+      activeGroup = [{ id: node.id, x: node.x, y: node.y }];
     }
 
     dragRef.current = {
@@ -729,6 +1062,8 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
       startY: e.clientY,
       origX: node.x,
       origY: node.y,
+      shiftKey: e.shiftKey,
+      group: activeGroup,
       moved: false,
     };
   };
@@ -738,17 +1073,74 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
       const rect = surfaceRef.current.getBoundingClientRect();
       onCursorMove((e.clientX - rect.left - pan.x) / zoom, (e.clientY - rect.top - pan.y) / zoom);
     }
+
+    if (resizeRef.current && onResizeNode) {
+      const dx = (e.clientX - resizeRef.current.startX) / zoom;
+      const dy = (e.clientY - resizeRef.current.startY) / zoom;
+      const nextW = Math.max(240, Math.round(resizeRef.current.origW + dx));
+      const nextH = Math.max(160, Math.round(resizeRef.current.origH + dy));
+      onResizeNode(resizeRef.current.id, nextW, nextH);
+      return;
+    }
+
+    if (marqueeRef.current && surfaceRef.current) {
+      const rect = surfaceRef.current.getBoundingClientRect();
+      const curWorldX = (e.clientX - rect.left - pan.x) / zoom;
+      const curWorldY = (e.clientY - rect.top - pan.y) / zoom;
+      const nextRect: Rect = {
+        x: marqueeRef.current.startWorldX,
+        y: marqueeRef.current.startWorldY,
+        w: curWorldX - marqueeRef.current.startWorldX,
+        h: curWorldY - marqueeRef.current.startWorldY,
+      };
+      setMarqueeRect(nextRect);
+      const hits = nodesInMarquee(
+        nodes.filter((n) => n.kind !== 'frame'),
+        nextRect,
+        getNodeSize
+      );
+      const ids = hits.map((n) => n.id);
+      setSelectedIds(ids);
+      setSelectedId(ids[ids.length - 1] ?? null);
+      return;
+    }
+
     if (dragRef.current) {
       const rawDx = e.clientX - dragRef.current.startX;
       const rawDy = e.clientY - dragRef.current.startY;
       if (Math.abs(rawDx) > 4 || Math.abs(rawDy) > 4) dragRef.current.moved = true;
       if (!dragRef.current.moved) return;
-      const dx = rawDx / zoom;
-      const dy = rawDy / zoom;
-      onMoveNode(
-        dragRef.current.id,
-        Math.round(dragRef.current.origX + dx),
-        Math.round(dragRef.current.origY + dy)
+      let dx = rawDx / zoom;
+      let dy = rawDy / zoom;
+
+      const primary = nodes.find((n) => n.id === dragRef.current!.id);
+      if (primary && !e.altKey) {
+        const groupIds = new Set(dragRef.current.group.map((g) => g.id));
+        const pSize = getNodeSize(primary);
+        const movingRect: Rect = {
+          x: dragRef.current.origX + dx,
+          y: dragRef.current.origY + dy,
+          w: pSize.w,
+          h: pSize.h,
+        };
+        const otherRects = nodes
+          .filter((n) => !groupIds.has(n.id))
+          .map((n) => nodeRect(n, getNodeSize));
+        const snap = computeAlignmentGuides(movingRect, otherRects, 6);
+        dx += snap.dx;
+        dy += snap.dy;
+        setActiveGuides(snap.guides);
+      } else if (activeGuides.length > 0) {
+        setActiveGuides([]);
+      }
+
+      applyMoves(
+        dragRef.current.group.map((item) => ({
+          id: item.id,
+          x: Math.round(item.x + dx),
+          y: Math.round(item.y + dy),
+        })),
+        `move:${dragRef.current.id}`
       );
       return;
     }
@@ -764,23 +1156,41 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
   };
 
   const handlePointerUp = () => {
+    if (resizeRef.current) {
+      resizeRef.current = null;
+      return;
+    }
+    if (marqueeRef.current) {
+      marqueeRef.current = null;
+      setMarqueeRect(null);
+      return;
+    }
+    if (activeGuides.length > 0) {
+      setActiveGuides([]);
+    }
     if (dragRef.current && !dragRef.current.moved) {
-      setSelectedId(dragRef.current.id);
+      const clickedId = dragRef.current.id;
+      if (dragRef.current.shiftKey) {
+        setSelectedIds((prev) => {
+          const base = prev.length ? prev : selectedId ? [selectedId] : [];
+          const next = base.includes(clickedId) ? base.filter((id) => id !== clickedId) : [...base, clickedId];
+          setSelectedId(next[next.length - 1] ?? null);
+          return next;
+        });
+      } else {
+        setSelectedId(clickedId);
+        setSelectedIds([clickedId]);
+      }
     }
     if (panRef.current && !panRef.current.moved) {
       setSelectedId(null);
+      setSelectedIds([]);
       setSelectedEdgeId(null);
       setLinkingFromId(null);
     }
     dragRef.current = null;
     panRef.current = null;
     setIsPanning(false);
-  };
-
-  const handleWheel = (e: React.WheelEvent) => {
-    if ((e.target as HTMLElement).closest('[data-no-canvas-zoom], aside, form, textarea, input, [role="dialog"]')) return;
-    const factor = e.deltaY < 0 ? 1.07 : 0.93;
-    setZoom((z) => Math.min(1.6, Math.max(0.45, Number((z * factor).toFixed(2)))));
   };
 
   const submitPrompt = async () => {
@@ -820,20 +1230,6 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
     e.preventDefault();
     sendRoom();
   };
-
-  // Delete or Backspace removes the selected card, unless you are typing somewhere.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!selectedId || (e.key !== 'Delete' && e.key !== 'Backspace')) return;
-      const el = e.target as HTMLElement | null;
-      if (el && (el.closest('input, textarea, select, [contenteditable="true"]'))) return;
-      e.preventDefault();
-      onDeleteNode(selectedId);
-      setSelectedId(null);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [selectedId, onDeleteNode]);
 
   const handleAddIdeaSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -891,8 +1287,8 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
       {/* Main spatial dot-grid canvas (Obsidian-style pan & zoom) */}
       <div
         ref={surfaceRef}
-        className={`flex-1 h-full relative overflow-hidden canvas-dots select-none ${
-          isPanning ? 'cursor-grabbing' : 'cursor-grab'
+        className={`@container flex-1 h-full relative overflow-hidden canvas-dots select-none ${
+          isPanning ? 'cursor-grabbing' : handMode ? 'cursor-grab' : 'cursor-default'
         }`}
         style={{
           backgroundPosition: `${pan.x}px ${pan.y}px`,
@@ -902,7 +1298,6 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerLeave={handlePointerUp}
-        onWheel={handleWheel}
       >
         {/* Top floating bar */}
         <div
@@ -974,6 +1369,53 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
               <span>Add card</span>
             </button>
 
+            <button
+              type="button"
+              onClick={() => {
+                const chosen = nodes.filter((n) => selectedIds.includes(n.id) && n.kind !== 'frame');
+                createFrameAround(chosen, chosen.length > 0 ? 'Selection frame' : 'Frame');
+              }}
+              className="h-9 px-3 rounded-[8px] bg-surface border border-hairline hover:border-strong flex items-center gap-1.5 text-[12px] text-secondary hover:text-primary transition-colors cursor-pointer"
+            >
+              <Frame className="w-3.5 h-3.5" strokeWidth={1.5} />
+              <span>{selectedIds.length > 0 ? 'Frame selection' : 'Frame'}</span>
+            </button>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setTemplatesOpen((v) => !v);
+                  setBoardMenuOpen(false);
+                }}
+                className={`h-9 px-3 rounded-[8px] border flex items-center gap-1.5 text-[12px] transition-colors cursor-pointer ${
+                  templatesOpen
+                    ? 'bg-selected border-strong text-primary'
+                    : 'bg-surface border-hairline hover:border-strong text-secondary hover:text-primary'
+                }`}
+              >
+                <LayoutTemplate className="w-3.5 h-3.5" strokeWidth={1.5} />
+                <span>Templates</span>
+              </button>
+
+              {templatesOpen && (
+                <div className="absolute left-0 top-10 z-30 w-72 rounded-[10px] bg-elevated border border-strong p-1.5 space-y-0.5 shadow-lg">
+                  <div className="px-2.5 py-1.5 text-[11.5px] text-muted">Insert a starter layout</div>
+                  {CANVAS_TEMPLATES.map((tpl) => (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => insertTemplate(tpl)}
+                      className="w-full text-left px-2.5 py-2 rounded-[7px] hover-surface transition-colors cursor-pointer space-y-0.5"
+                    >
+                      <div className="text-[12.5px] font-medium text-primary">{tpl.name}</div>
+                      <div className="text-[11.5px] text-muted leading-snug">{tpl.description}</div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
             {nodes.length > 0 ? (
               clearAsk ? (
                 <div className="h-9 pl-3 pr-1 rounded-[8px] bg-surface border border-strong flex items-center gap-2 text-[12px] text-primary">
@@ -1041,10 +1483,13 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
         {/* Empty state */}
         {nodes.length === 0 && (
           <div
-            className="absolute inset-0 flex flex-col items-center justify-center px-6 pointer-events-none"
+            className="absolute inset-0 z-10 flex flex-col items-center justify-center px-6 pointer-events-none"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="max-w-[480px] text-center space-y-3 pointer-events-auto">
+            <div
+              className="max-w-[480px] text-center space-y-3 pointer-events-auto"
+              onPointerDown={(e) => e.stopPropagation()}
+            >
               <h2 className="text-[20px] font-medium text-primary">Start with your idea</h2>
               <p className="text-[14px] text-secondary leading-relaxed">
                 Type what you want to build in the bar below, or pick a starter. The AI drafts it as a card you can move, edit and discuss. Press the question mark at the bottom of the sidebar any time for a guided walkthrough.
@@ -1062,6 +1507,22 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
                   </button>
                 ))}
               </div>
+              <div className="pt-3 border-t border-hairline space-y-2">
+                <div className="text-[11.5px] text-muted">Or start from a board template</div>
+                <div className="flex flex-wrap items-center justify-center gap-1.5">
+                  {CANVAS_TEMPLATES.map((tpl) => (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => insertTemplate(tpl)}
+                      className="h-8 px-3 rounded-[8px] bg-surface border border-hairline hover:border-strong text-[12px] text-primary flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <LayoutTemplate className="w-3.5 h-3.5 text-muted" strokeWidth={1.5} />
+                      <span>{tpl.name}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
           </div>
         )}
@@ -1071,6 +1532,68 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
           className="absolute inset-0 origin-top-left"
           style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}
         >
+        {/* Frames rendered behind edges and cards */}
+        {nodes
+          .filter((n) => n.kind === 'frame')
+          .map((frame) => {
+            const isSelected = selectedId === frame.id || selectedIds.includes(frame.id);
+            const size = defaultNodeSize(frame);
+            const childCount = nodesInsideFrame(nodes, frame, getNodeSize).length;
+            return (
+              <div
+                key={frame.id}
+                data-node-id={frame.id}
+                style={{
+                  transform: `translate(${frame.x}px, ${frame.y}px)`,
+                  width: `${size.w}px`,
+                  height: `${size.h}px`,
+                }}
+                onPointerDown={(e) => handlePointerDown(e, frame)}
+                onClick={(e) => e.stopPropagation()}
+                className={`group absolute top-0 left-0 rounded-[12px] bg-surface/35 cursor-grab active:cursor-grabbing ${
+                  isSelected
+                    ? 'border-2 border-[var(--accent)]'
+                    : 'border border-strong hover:border-strong'
+                }`}
+              >
+                <div className="px-3.5 py-2 border-b border-hairline flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-[12.5px] font-medium text-primary truncate">{frame.title}</span>
+                    <span className="text-[11px] font-mono tabular-nums text-muted shrink-0">{childCount}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteNode(frame.id);
+                      if (selectedId === frame.id) setSelectedId(null);
+                      setSelectedIds((prev) => prev.filter((id) => id !== frame.id));
+                    }}
+                    title="Delete frame"
+                    aria-label={`Delete ${frame.title}`}
+                    className="w-5 h-5 rounded-[4px] flex items-center justify-center text-muted hover:text-primary hover-surface opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  </button>
+                </div>
+                {onResizeNode && (
+                  <div
+                    role="separator"
+                    aria-label={`Resize ${frame.title}`}
+                    title="Drag to resize frame"
+                    onPointerDown={(e) => handleFrameResizeDown(e, frame)}
+                    className="absolute right-0 bottom-0 w-5 h-5 cursor-nwse-resize flex items-end justify-end p-1 text-muted hover:text-primary"
+                  >
+                    <svg width="10" height="10" viewBox="0 0 10 10" className="block">
+                      <path d="M9 1 L1 9 M9 5 L5 9" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+                    </svg>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+
         {/* SVG Edges (click any link to highlight and delete) */}
         <svg className="absolute inset-0 w-full h-full pointer-events-none overflow-visible">
           {edges.map((edge) => {
@@ -1140,8 +1663,8 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
         })()}
 
         {/* Spatial Cards (Notes + Wireframes + Visuals + Generated Files) */}
-        {nodes.map((node) => {
-          const isSelected = selectedId === node.id;
+        {nodes.filter((n) => n.kind !== 'frame').map((node) => {
+          const isSelected = selectedId === node.id || selectedIds.includes(node.id);
           const authorLabel =
             node.authorId === 'agent'
               ? runners[node.generatedByModel || 'claude-opus']?.name || 'Agent'
@@ -1152,8 +1675,15 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
             <div
               key={node.id}
               data-guide="card"
+              data-node-id={node.id}
               style={{ transform: `translate(${node.x}px, ${node.y}px)` }}
               onPointerDown={(e) => handlePointerDown(e, node)}
+              onClickCapture={(e) => {
+                if (!justLinkedRef.current) return;
+                justLinkedRef.current = false;
+                e.stopPropagation();
+                e.preventDefault();
+              }}
               onClick={(e) => e.stopPropagation()}
               className={`group absolute top-0 left-0 ${widthClass} rounded-[12px] bg-surface p-3.5 cursor-grab active:cursor-grabbing transition-all space-y-2.5 ${
                 glowId === node.id
@@ -1300,6 +1830,52 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
           );
         })}
 
+        {/* Alignment guides while dragging */}
+        {activeGuides.length > 0 && (
+          <svg className="absolute inset-0 w-full h-full pointer-events-none overflow-visible z-20">
+            {activeGuides.map((g, i) =>
+              g.orientation === 'vertical' ? (
+                <line
+                  key={`gv-${i}`}
+                  x1={g.pos}
+                  y1={g.start - 12}
+                  x2={g.pos}
+                  y2={g.end + 12}
+                  stroke="var(--accent)"
+                  strokeWidth="1"
+                  strokeDasharray="3 3"
+                />
+              ) : (
+                <line
+                  key={`gh-${i}`}
+                  x1={g.start - 12}
+                  y1={g.pos}
+                  x2={g.end + 12}
+                  y2={g.pos}
+                  stroke="var(--accent)"
+                  strokeWidth="1"
+                  strokeDasharray="3 3"
+                />
+              )
+            )}
+          </svg>
+        )}
+
+        {/* Shift+drag marquee selection rectangle */}
+        {marqueeRect && (() => {
+          const box = normalizeRect(marqueeRect);
+          return (
+            <div
+              className="absolute top-0 left-0 pointer-events-none z-30 border border-[var(--accent)] bg-[var(--accent)]/10"
+              style={{
+                transform: `translate(${box.x}px, ${box.y}px)`,
+                width: `${box.w}px`,
+                height: `${box.h}px`,
+              }}
+            />
+          );
+        })()}
+
         {/* Teammate cursors */}
         {cursors.map((c) => (
           <div
@@ -1317,15 +1893,114 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
         ))}
         </div>
 
-        {/* Quiet Obsidian-style Zoom / Pan Reset Controls — clears bottom prompt bar */}
+        {/* Bulk multi-select floating toolbar */}
+        {selectedIds.length >= 2 && (() => {
+          const chosen = nodes.filter((n) => selectedIds.includes(n.id));
+          if (chosen.length < 2) return null;
+          return (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+              className="absolute top-16 left-1/2 -translate-x-1/2 z-30 h-9 px-1.5 rounded-[10px] bg-elevated border border-strong shadow-lg flex items-center gap-0.5 text-[12px]"
+            >
+              <span className="px-2 text-[11.5px] text-muted tabular-nums whitespace-nowrap">
+                {chosen.length} selected
+              </span>
+              <span className="w-px h-4 bg-[var(--border-hairline)] mx-0.5" />
+              <button
+                type="button"
+                title="Align left"
+                aria-label="Align left"
+                onClick={() => applyMoves(alignNodes(chosen, 'left', getNodeSize), 'align-left')}
+                className="h-7 px-2 rounded-[6px] hover-surface text-secondary hover:text-primary flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <AlignStartVertical className="w-3.5 h-3.5" strokeWidth={1.5} />
+                <span className="hidden sm:inline">Left</span>
+              </button>
+              <button
+                type="button"
+                title="Align top"
+                aria-label="Align top"
+                onClick={() => applyMoves(alignNodes(chosen, 'top', getNodeSize), 'align-top')}
+                className="h-7 px-2 rounded-[6px] hover-surface text-secondary hover:text-primary flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <AlignStartHorizontal className="w-3.5 h-3.5" strokeWidth={1.5} />
+                <span className="hidden sm:inline">Top</span>
+              </button>
+              <button
+                type="button"
+                title="Distribute horizontally"
+                aria-label="Distribute horizontally"
+                disabled={chosen.length < 3}
+                onClick={() => applyMoves(distributeNodes(chosen, 'horizontal', getNodeSize), 'dist-h')}
+                className="h-7 px-2 rounded-[6px] hover-surface text-secondary hover:text-primary flex items-center gap-1 cursor-pointer disabled:opacity-35 disabled:cursor-default whitespace-nowrap"
+              >
+                <AlignHorizontalSpaceAround className="w-3.5 h-3.5" strokeWidth={1.5} />
+                <span className="hidden md:inline">Dist H</span>
+              </button>
+              <button
+                type="button"
+                title="Distribute vertically"
+                aria-label="Distribute vertically"
+                disabled={chosen.length < 3}
+                onClick={() => applyMoves(distributeNodes(chosen, 'vertical', getNodeSize), 'dist-v')}
+                className="h-7 px-2 rounded-[6px] hover-surface text-secondary hover:text-primary flex items-center gap-1 cursor-pointer disabled:opacity-35 disabled:cursor-default whitespace-nowrap"
+              >
+                <AlignVerticalSpaceAround className="w-3.5 h-3.5" strokeWidth={1.5} />
+                <span className="hidden md:inline">Dist V</span>
+              </button>
+              <span className="w-px h-4 bg-[var(--border-hairline)] mx-0.5" />
+              <button
+                type="button"
+                title="Frame selection"
+                aria-label="Frame selection"
+                onClick={() => createFrameAround(chosen.filter((n) => n.kind !== 'frame'), 'Selection frame')}
+                className="h-7 px-2 rounded-[6px] hover-surface text-secondary hover:text-primary flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <Frame className="w-3.5 h-3.5" strokeWidth={1.5} />
+                <span className="hidden sm:inline">Frame</span>
+              </button>
+              <button
+                type="button"
+                title="Duplicate selected"
+                aria-label="Duplicate selected"
+                onClick={() => {
+                  const newIds = chosen.map((n) => onCopyNode(n, n.x + 24, n.y + 24));
+                  setSelectedIds(newIds);
+                  setSelectedId(newIds[newIds.length - 1] ?? null);
+                }}
+                className="h-7 px-2 rounded-[6px] hover-surface text-secondary hover:text-primary flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <Copy className="w-3.5 h-3.5" strokeWidth={1.5} />
+                <span className="hidden sm:inline">Duplicate</span>
+              </button>
+              <button
+                type="button"
+                title="Delete selected"
+                aria-label="Delete selected"
+                onClick={() => {
+                  for (const n of chosen) onDeleteNode(n.id);
+                  setSelectedId(null);
+                  setSelectedIds([]);
+                }}
+                className="h-7 px-2 rounded-[6px] hover-surface text-secondary hover:text-primary flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+                <span className="hidden sm:inline">Delete</span>
+              </button>
+            </div>
+          );
+        })()}
+
+        {/* Quiet Obsidian-style Zoom / Pan Reset Controls on the right, opposite Astro */}
         <div
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
-          className="absolute bottom-[122px] lg:bottom-5 left-4 z-20 h-8 px-1 rounded-[8px] bg-surface border border-hairline flex items-center gap-0.5 text-[11.5px] font-mono tabular-nums text-secondary"
+          className="absolute bottom-[122px] @min-[920px]:bottom-5 right-4 z-20 h-8 px-1 rounded-[8px] bg-surface border border-hairline flex items-center gap-0.5 text-[11.5px] font-mono tabular-nums text-secondary"
         >
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.max(0.45, Number((z - 0.1).toFixed(2))))}
+            onClick={() => zoomTo(stepZoom(zoom, -1))}
             className="w-6 h-6 rounded-[5px] hover-surface hover:text-primary cursor-pointer"
             title="Zoom out"
           >
@@ -1333,22 +2008,29 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => {
-              setPan({ x: 0, y: 0 });
-              setZoom(1);
-            }}
+            onClick={() => zoomTo(1)}
             className="px-1.5 h-6 rounded-[5px] hover-surface hover:text-primary cursor-pointer"
-            title="Reset pan and zoom"
+            title="Zoom to 100% (Shift+0)"
           >
             {Math.round(zoom * 100)}%
           </button>
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.min(1.6, Number((z + 0.1).toFixed(2))))}
+            onClick={() => zoomTo(stepZoom(zoom, 1))}
             className="w-6 h-6 rounded-[5px] hover-surface hover:text-primary cursor-pointer"
             title="Zoom in"
           >
             +
+          </button>
+          <span className="w-px h-4 bg-[var(--border-hairline)] mx-0.5" />
+          <button
+            type="button"
+            onClick={() => fit(nodes)}
+            className="w-6 h-6 rounded-[5px] hover-surface hover:text-primary flex items-center justify-center cursor-pointer"
+            title="Fit all (Shift+1)"
+            aria-label="Fit all cards in view"
+          >
+            <Maximize2 className="w-3.5 h-3.5" strokeWidth={1.5} />
           </button>
         </div>
 
@@ -1726,6 +2408,19 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
                         <span>Reply</span>
                       </button>
                     )}
+                    {msg.status !== 'thinking' && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (await confirmDialog('Delete this message for everyone in the room?', 'Delete')) onDeleteRoomMessage(msg.id);
+                        }}
+                        aria-label="Delete message"
+                        title="Delete message"
+                        className="opacity-0 group-hover:opacity-100 focus:opacity-100 text-muted hover:text-primary flex items-center cursor-pointer transition-opacity"
+                      >
+                        <Trash2 className="w-3 h-3" strokeWidth={1.6} />
+                      </button>
+                    )}
                     <span className="text-muted" title={formatExactTime(msg.timestamp, msg.id)}>
                       {formatRelativeTime(msg.timestamp, now, msg.id)}
                     </span>
@@ -1913,7 +2608,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
                 currentUserId={currentUser.id}
                 includeAi
                 ariaLabel="Canvas room chat message"
-                placeholder="Message chat — tag @ai, @claude, @codex, @gemini or @teammate"
+                placeholder="Message chat. Tag @ai, @claude, @codex, @gemini or @teammate"
                 className="w-full min-h-8 max-h-[180px] px-2.5 py-1.5 rounded-[8px] bg-canvas border border-hairline text-[12px] text-primary placeholder:text-muted outline-none focus:border-strong"
               />
               <button
@@ -2043,7 +2738,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
                       : `Synthesizing ${nodes.length} canvas cards and ${roomMessages.length} messages`}
                   </span>
                 </div>
-                <h2 className="text-[18px] font-semibold text-primary">
+                <h2 className="text-[18px] font-medium text-primary">
                   {finalizeStep === 'clarify' && 'Clarify open details'}
                   {finalizeStep === 'brief' && (isFeatureExpansion ? 'Review feature delta brief' : 'Review project brief')}
                   {finalizeStep === 'milestones' && (plan?.mode === 'update' ? 'Update this feature' : plan?.mode === 'add' ? 'Plan this feature' : 'Plan milestones and tasks')}
@@ -2337,7 +3032,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
             <div className="h-12 px-5 border-b border-hairline flex items-center justify-between gap-3 shrink-0">
               <div className="min-w-0 flex items-center gap-2">
                 <h2 className="text-[15px] font-medium text-primary truncate">{expandedNode.title}</h2>
-                <span className="text-[11px] uppercase font-mono px-1.5 py-0.5 rounded bg-subtle text-muted shrink-0">{expandedNode.kind}</span>
+                <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-subtle text-muted shrink-0">{expandedNode.kind}</span>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 {onUpdateNode && (
@@ -2365,6 +3060,7 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
                 <iframe
                   title={`${expandedNode.title} full wireframe`}
                   src={expandedNode.assetUrl}
+                  sandbox="allow-scripts"
                   className="w-full h-[62vh] rounded-[10px] border border-hairline bg-canvas"
                 />
               )}
@@ -2378,12 +3074,14 @@ export const CanvasView: React.FC<CanvasViewProps> = ({
               {expandedNode.kind === 'file' && expandedNode.assetUrl && (() => {
                 const fmt = expandedNode.fileMeta?.format;
                 const lowerUrl = expandedNode.assetUrl.toLowerCase();
-                const isIframeNative = fmt === 'pdf' || fmt === 'html' || lowerUrl.endsWith('.pdf') || lowerUrl.endsWith('.html') || lowerUrl.endsWith('.htm');
-                if (isIframeNative) {
+                const isPdf = fmt === 'pdf' || lowerUrl.endsWith('.pdf');
+                const isHtml = fmt === 'html' || lowerUrl.endsWith('.html') || lowerUrl.endsWith('.htm');
+                if (isPdf || isHtml) {
                   return (
                     <iframe
                       title={expandedNode.fileMeta?.filename ?? expandedNode.title}
                       src={expandedNode.assetUrl}
+                      {...(isHtml ? { sandbox: 'allow-scripts' } : {})}
                       className="w-full h-[60vh] rounded-[10px] border border-hairline bg-canvas"
                     />
                   );

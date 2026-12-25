@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Check, MessageSquare, RotateCcw, Sparkles, X } from 'lucide-react';
-import type { AgentThread, InboxItem, Member, Project, TaskItem } from '../types/strata';
+import type { AgentThread, Change, InboxItem, Member, Project, TaskItem } from '../types/strata';
 import { ApiError } from '../lib/api';
 import { inboxApi, outcomeText, type Author } from '../lib/inbox';
 
@@ -17,6 +17,8 @@ interface Props {
   onOpenThread: (projectId: string, threadId: string) => void;
   onOpenChannel?: (projectId: string, channelId: string) => void;
   onOpenCanvas?: (projectId: string, boardId: string, targetId?: string) => void;
+  onOpenContext?: (projectId: string, contextId: string) => void;
+  onApplyChanges?: (changes: Change[]) => void;
   onUpdate: (ids: string[], patch: Partial<InboxItem>) => void;
   onNotice: (msg: string) => void;
 }
@@ -54,6 +56,8 @@ export function InboxPanel({
   onOpenThread,
   onOpenChannel,
   onOpenCanvas,
+  onOpenContext,
+  onApplyChanges,
   onUpdate,
   onNotice,
 }: Props) {
@@ -152,6 +156,8 @@ export function InboxPanel({
                   onOpenThread={onOpenThread}
                   onOpenChannel={onOpenChannel}
                   onOpenCanvas={onOpenCanvas}
+                  onOpenContext={onOpenContext}
+                  onApplyChanges={onApplyChanges}
                   onDone={() => onUpdate([item.id], { doneAt: Date.now(), doneBy: author.memberId })}
                   onNotice={onNotice}
                 />
@@ -195,6 +201,7 @@ export function InboxPanel({
                     onOpenThread={onOpenThread}
                     onOpenChannel={onOpenChannel}
                     onOpenCanvas={onOpenCanvas}
+                    onApplyChanges={onApplyChanges}
                     onAck={() => onUpdate([item.id], { doneAt: Date.now(), doneBy: author.memberId })}
                     onNotice={onNotice}
                   />
@@ -216,6 +223,7 @@ function BriefingRow({
   onOpenThread,
   onOpenChannel,
   onOpenCanvas,
+  onApplyChanges,
   onAck,
   onNotice,
 }: {
@@ -226,6 +234,7 @@ function BriefingRow({
   onOpenThread: Props['onOpenThread'];
   onOpenChannel?: Props['onOpenChannel'];
   onOpenCanvas?: Props['onOpenCanvas'];
+  onApplyChanges?: Props['onApplyChanges'];
   onAck: () => void;
   onNotice: (msg: string) => void;
 }) {
@@ -241,6 +250,7 @@ function BriefingRow({
     setError(null);
     try {
       const res = await inboxApi.override(item.id, overrideText.trim(), author);
+      if (res.changes?.length) onApplyChanges?.(res.changes);
       setOverriding(false);
       setOverrideText('');
       onNotice(outcomeText(res.resume) ? `Overrode AI answer. ${outcomeText(res.resume)}` : 'Overrode AI answer');
@@ -285,7 +295,7 @@ function BriefingRow({
             rows={2}
             value={overrideText}
             onChange={(e) => setOverrideText(e.target.value)}
-            placeholder="Write the corrected ruling — updates thread, Context, and resumes agent"
+            placeholder="Write the corrected ruling. Updates thread, Context, and resumes agent."
             className="w-full px-2.5 py-1.5 rounded-[6px] bg-canvas border border-hairline text-[12px] text-primary outline-none focus:border-strong resize-y"
           />
           <div className="flex justify-end gap-1.5">
@@ -354,6 +364,8 @@ function Row({
   onOpenThread,
   onOpenChannel,
   onOpenCanvas,
+  onOpenContext,
+  onApplyChanges,
   onDone,
   onNotice,
 }: {
@@ -367,6 +379,8 @@ function Row({
   onOpenThread: Props['onOpenThread'];
   onOpenChannel?: Props['onOpenChannel'];
   onOpenCanvas?: Props['onOpenCanvas'];
+  onOpenContext?: Props['onOpenContext'];
+  onApplyChanges?: Props['onApplyChanges'];
   onDone: () => void;
   onNotice: (msg: string) => void;
 }) {
@@ -378,11 +392,12 @@ function Row({
   const question = item.kind === 'question' ? thread?.messages.find((m) => m.id === item.messageId)?.question : undefined;
   const canInlineReply = (item.kind === 'mention' || item.kind === 'note') && !!(item.taskId || item.channelId || item.boardId);
 
-  const act = async (fn: () => Promise<{ resume?: Parameters<typeof outcomeText>[0]; agent?: Parameters<typeof outcomeText>[0] }>, done: string) => {
+  const act = async (fn: () => Promise<{ changes?: Change[]; resume?: Parameters<typeof outcomeText>[0]; agent?: Parameters<typeof outcomeText>[0] }>, done: string) => {
     setBusy(true);
     setError(null);
     try {
       const res = await fn();
+      if (res.changes?.length) onApplyChanges?.(res.changes);
       onNotice(outcomeText(res.resume ?? res.agent) ? `${done}. ${outcomeText(res.resume ?? res.agent)}` : done);
     } catch (e) {
       setError(errText(e));
@@ -454,10 +469,10 @@ function Row({
             e.preventDefault();
             if (!text.trim()) return;
             void act(async () => {
-              await inboxApi.reply(item.id, text.trim(), author);
+              const res = await inboxApi.reply(item.id, text.trim(), author);
               setText('');
               setReplyOpen(false);
-              return {};
+              return res;
             }, 'Replied');
           }}
           className="flex gap-1.5"
@@ -532,6 +547,11 @@ function Row({
           {item.boardId && onOpenCanvas && (
             <button type="button" className="text-secondary hover:text-primary cursor-pointer" onClick={() => onOpenCanvas(item.projectId, item.boardId!, item.messageId)}>
               Open canvas
+            </button>
+          )}
+          {item.contextId && onOpenContext && (
+            <button type="button" className="text-secondary hover:text-primary cursor-pointer" onClick={() => onOpenContext(item.projectId, item.contextId!)}>
+              Open context
             </button>
           )}
         </div>

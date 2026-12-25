@@ -9,6 +9,7 @@ import {
   Folder,
   Inbox,
   ChevronDown,
+  Trash2,
   Sun,
   Moon,
   Check,
@@ -63,6 +64,8 @@ interface SidebarProps {
   onSelectCanvas: (id: string) => void;
   onNewCanvas: () => void;
   onResetPlan: () => void;
+  /** Only passed for the workspace owner. */
+  onDeleteProject?: () => void;
   /** Items waiting on you, and how many you have not seen yet. */
   inbox: { open: number; unread: number };
   onOpenInbox: () => void;
@@ -94,6 +97,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectCanvas,
   onNewCanvas,
   onResetPlan,
+  onDeleteProject,
 }) => {
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -184,7 +188,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 />
               </svg>
             </div>
-            <span className="text-[14px] font-semibold text-primary">Strata</span>
+            <span className="text-[14px] font-medium text-primary">Strata</span>
           </div>
 
           <button
@@ -255,6 +259,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
               >
                 <RotateCcw className="w-4 h-4" strokeWidth={1.5} />
                 <span>Reset project plan</span>
+              </button>
+            )}
+            {onDeleteProject && (
+              <button
+                onClick={() => {
+                  onDeleteProject();
+                  setProjectMenuOpen(false);
+                }}
+                className="w-full h-8 px-2.5 rounded-[6px] hover-surface flex items-center gap-2 text-left text-[13px] text-secondary hover:text-primary cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" strokeWidth={1.5} />
+                <span>Delete project</span>
               </button>
             )}
           </div>

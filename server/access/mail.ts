@@ -1,6 +1,7 @@
 /* Invite emails over SMTP. Settings live in the database unless SMTP_* env vars set them; the password is never sent back. */
 import nodemailer from 'nodemailer';
 import type { Store } from '../db/store';
+import { decryptSecret, encryptSecret } from '../crypto';
 
 export type MailPreset = 'gmail' | 'outlook' | 'resend' | 'custom';
 
@@ -37,7 +38,8 @@ export class MailService {
     private store: Store,
     private env: Record<string, string | undefined>,
     private transport: TransportFactory = (s) =>
-      nodemailer.createTransport({ host: s.host, port: s.port, secure: s.secure, auth: s.user ? { user: s.user, pass: s.pass } : undefined }) as unknown as Transport
+      nodemailer.createTransport({ host: s.host, port: s.port, secure: s.secure, auth: s.user ? { user: s.user, pass: s.pass } : undefined }) as unknown as Transport,
+    private dataDir = env.STRATA_DATA_DIR || './data'
   ) {}
 
   /** SMTP_HOST in the environment means the server decides, and Settings shows it read only. */
@@ -58,7 +60,10 @@ export class MailService {
         from: this.env.SMTP_FROM ?? this.env.SMTP_USER ?? '',
       };
     }
-    return { ...empty, ...(await this.store.getSetting<MailSettings>(KEY)) };
+    const stored = await this.store.getSetting<MailSettings>(KEY);
+    const merged = { ...empty, ...stored };
+    if (merged.pass) merged.pass = decryptSecret(merged.pass, this.dataDir, this.env.STRATA_SECRET_KEY);
+    return merged;
   }
 
   async view(): Promise<MailView> {
@@ -81,7 +86,11 @@ export class MailService {
       from: (input.from ?? current.from).trim(),
       ...(input.pass ? { pass: input.pass } : current.pass ? { pass: current.pass } : {}),
     };
-    await this.store.setSetting(KEY, next);
+    const toSave: MailSettings = {
+      ...next,
+      ...(next.pass ? { pass: encryptSecret(next.pass, this.dataDir, this.env.STRATA_SECRET_KEY) } : {}),
+    };
+    await this.store.setSetting(KEY, toSave);
     return this.view();
   }
 

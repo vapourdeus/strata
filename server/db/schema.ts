@@ -15,6 +15,10 @@ export const projects = sqliteTable('projects', {
   milestones: json<string[]>('milestones').notNull(),
   isOnboarding: integer('is_onboarding', { mode: 'boolean' }).notNull().default(false),
   leadMemberId: text('lead_member_id'),
+  aiReviewEnabled: integer('ai_review_enabled', { mode: 'boolean' }),
+  maxConcurrentRuns: integer('max_concurrent_runs'),
+  access: json<{ memberId: string; role: 'editor' | 'viewer' }[]>('access'),
+  issueSync: json<{ enabled: boolean; label?: string; lastSyncedAt?: string }>('issue_sync'),
   cloudMirror: json<Record<string, unknown>>('cloud_mirror').notNull(),
   sortOrder: integer('sort_order').notNull().default(0),
 });
@@ -54,6 +58,8 @@ export const canvasNodes = sqliteTable(
     status: text('status'),
     x: real('x').notNull(),
     y: real('y').notNull(),
+    width: real('width'),
+    height: real('height'),
     votes: integer('votes').notNull().default(0),
     milestone: text('milestone').notNull().default(''),
     sortOrder: integer('sort_order').notNull().default(0),
@@ -278,6 +284,10 @@ export const tasks = sqliteTable('tasks', {
   branch: text('branch'),
   pr: json<Record<string, unknown>>('pr'),
   handoffNote: json<Record<string, unknown>>('handoff_note'),
+  aiReview: json<Record<string, unknown>>('ai_review'),
+  blockedBy: json<string[]>('blocked_by'),
+  autoRun: integer('auto_run', { mode: 'boolean' }),
+  githubIssue: json<{ number: number; url: string; state: 'open' | 'closed' }>('github_issue'),
   startWeek: integer('start_week').notNull(),
   durationWeeks: integer('duration_weeks').notNull(),
   sortOrder: integer('sort_order').notNull().default(0),
@@ -385,3 +395,20 @@ export const invites = sqliteTable('invites', {
   usedAt: integer('used_at'),
   usedBy: text('used_by'),
 });
+
+/** Audit log of workspace mutations and authentication events. */
+export const auditLog = sqliteTable(
+  'audit_log',
+  {
+    id: text('id').primaryKey(),
+    timestamp: integer('timestamp').notNull(),
+    actorId: text('actor_id'),
+    actorName: text('actor_name'),
+    action: text('action').notNull(),
+    collection: text('collection'),
+    entityId: text('entity_id'),
+    projectId: text('project_id'),
+    detail: text('detail'),
+  },
+  (t) => [index('audit_log_ts').on(t.timestamp), index('audit_log_project').on(t.projectId)]
+);

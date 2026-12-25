@@ -7,6 +7,14 @@
     <meta name="theme-color" content="#0a0a0b" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <script>
+      // An offline copy of an older page can point at build files a newer server no longer has: retry until the live page loads.
+      addEventListener('error', function (e) {
+        var t = e.target;
+        var src = t && (t.src || t.href);
+        if (src && src.indexOf('/assets/') !== -1) setTimeout(function () { location.reload(); }, 3000);
+      }, true);
+    </script>
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="apple-touch-icon" href="/icons/icon-180.png" />

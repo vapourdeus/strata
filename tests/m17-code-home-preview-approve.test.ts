@@ -704,7 +704,7 @@ s.listen(port, '127.0.0.1', () => { console.log('Ready at http://localhost:' + p
 
     // Nothing was deleted: repo, branch agent/t-950, and worktree file are all still intact
     expect(fs.existsSync(pA.repoPath)).toBe(true);
-    const branches = execSync('git branch --format=%(refname:short)', { cwd: pA.repoPath }).toString();
+    const branches = execSync('git branch "--format=%(refname:short)"',{ cwd: pA.repoPath }).toString();
     expect(branches).toContain('agent/t-950');
     const wtPath = path.join(t.ctx.config.dataDir, 'worktrees', pA.id, 't-950');
     expect(fs.existsSync(path.join(wtPath, 'phone.txt'))).toBe(true);
@@ -837,7 +837,7 @@ s.listen(port, '127.0.0.1', () => { console.log('Ready at http://localhost:' + p
       repoUrl: 'https://github.com/acme/gameday-new',
     });
     expect(linked.status).toBe(200);
-    const remoteHeads = execSync('git for-each-ref --format=%(refname:short) refs/heads', { cwd: emptyBare }).toString();
+    const remoteHeads = execSync('git for-each-ref "--format=%(refname:short)" refs/heads',{ cwd: emptyBare }).toString();
     expect(remoteHeads).toContain('main');
     expect(remoteHeads).toContain('agent/t-960');
     expect(createdPrs.length).toBe(1);
